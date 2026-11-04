@@ -1,0 +1,498 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Melfield — обзор проекта</title>
+<style>
+:root{
+  --bg:#f6f5f1; --surface:#ffffff; --ink:#1d2320; --muted:#5f6b65; --line:#e2e0d8;
+  --accent:#2f7a4f; --accent-soft:#e5f1ea; --warn:#a4561a; --warn-soft:#fbeee2;
+  --danger:#a3312b; --danger-soft:#f9e6e4; --info:#2c5d8f; --info-soft:#e6eef7;
+  --code:#f0eee7;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#121614; --surface:#1a1f1c; --ink:#e6ebe7; --muted:#9aa69f; --line:#2c3430;
+    --accent:#6cc391; --accent-soft:#1f3328; --warn:#e7a06a; --warn-soft:#3a2a1d;
+    --danger:#ef8a82; --danger-soft:#3b2220; --info:#8cb8e6; --info-soft:#1d2b3a;
+    --code:#232a26;
+  }
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);max-width:1200px;margin:0 auto;gap:40px;padding:0 24px}
+nav{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;padding:32px 0}
+nav .brand{font-weight:700;font-size:20px;margin-bottom:4px}
+nav .brand span{color:var(--accent)}
+nav .sub{color:var(--muted);font-size:13px;margin-bottom:24px}
+nav a{display:block;color:var(--muted);text-decoration:none;font-size:14px;padding:5px 10px;border-radius:6px;border-left:2px solid transparent}
+nav a:hover{color:var(--ink);background:var(--surface)}
+nav a.warn{color:var(--warn)}
+main{padding:32px 0 80px;min-width:0}
+header.hero{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:32px;margin-bottom:32px}
+.hero h1{margin:0 0 8px;font-size:32px;line-height:1.2}
+.hero p{margin:0;color:var(--muted);max-width:720px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:24px}
+.kpi{background:var(--bg);border-radius:10px;padding:14px 16px}
+.kpi b{display:block;font-size:22px;color:var(--accent)}
+.kpi span{font-size:13px;color:var(--muted)}
+section{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:28px 32px;margin-bottom:24px;scroll-margin-top:16px}
+section h2{margin:0 0 16px;font-size:22px;display:flex;align-items:center;gap:10px}
+section h2 .n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-size:14px}
+section h3{font-size:16px;margin:24px 0 8px}
+p{margin:0 0 12px}
+ul,ol{margin:0 0 12px;padding-left:22px}
+li{margin:4px 0}
+.table-wrap{overflow-x:auto;margin:12px 0 16px;border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--bg);font-weight:600;white-space:nowrap}
+tr:last-child td{border-bottom:none}
+td.num,th.num{text-align:right;white-space:nowrap}
+code{background:var(--code);padding:1px 6px;border-radius:4px;font-size:13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.note{border-radius:10px;padding:14px 16px;margin:14px 0;font-size:15px}
+.note.info{background:var(--info-soft);border-left:3px solid var(--info)}
+.note.warn{background:var(--warn-soft);border-left:3px solid var(--warn)}
+.note.danger{background:var(--danger-soft);border-left:3px solid var(--danger)}
+.note.ok{background:var(--accent-soft);border-left:3px solid var(--accent)}
+.note b:first-child{display:block;margin-bottom:4px}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.step{background:var(--bg);border-radius:10px;padding:14px}
+.step i{font-style:normal;font-weight:700;color:var(--accent);display:block;font-size:13px}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-weight:600;white-space:nowrap}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}
+.tag.danger{background:var(--danger-soft);color:var(--danger)}
+.tag.muted{background:var(--bg);color:var(--muted)}
+pre{background:var(--code);padding:14px;border-radius:10px;overflow-x:auto;font-size:13px;line-height:1.45}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:var(--bg);border-radius:10px;padding:16px}
+.card h4{margin:0 0 6px;font-size:15px}
+.card p{font-size:14px;color:var(--muted);margin:0}
+footer{color:var(--muted);font-size:13px;text-align:center;margin-top:32px}
+@media (max-width:900px){
+  .layout{grid-template-columns:1fr;padding:0 16px;gap:0}
+  nav{position:static;height:auto;padding:20px 0 0}
+  nav .links{display:flex;flex-wrap:wrap;gap:4px}
+  section{padding:20px 18px}
+  header.hero{padding:22px 18px}
+  .grid2{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">Mel<span>field</span></div>
+  <div class="sub">Обзор документов проекта · 3 ноября 2026</div>
+  <div class="links">
+    <a href="#product">1. Продукт</a>
+    <a href="#arch">2. Архитектура</a>
+    <a href="#status">3. Текущий статус</a>
+    <a href="#ml">4. ML: распознавание</a>
+    <a href="#hw">5. Железо и BOM</a>
+    <a href="#econ">6. Экономика</a>
+    <a href="#money">7. Раунд и гранты</a>
+    <a href="#legal">8. Право и патенты</a>
+    <a href="#files">9. Карта файлов</a>
+    <a href="#gaps" class="warn">⚠ Нестыковки</a>
+    <a href="#todo" class="warn">⚠ Срочное и открытые вопросы</a>
+  </div>
+</nav>
+
+<main>
+<header class="hero">
+  <h1>Melfield — автономный рой лазерных дронов для прополки</h1>
+  <p>Раньше проект назывался <b>РІЙ / RIY / ROY</b> («рой» по-украински), и это имя до сих пор стоит в деках, коде и на сайте. Система находит каждый сорняк с воздуха и убивает его импульсом лазера, без гербицидов и без контакта с почвой.</p>
+  <div class="kpis">
+    <div class="kpi"><b>TRL 3</b><span>готовы ПО и симулятор, в поле железо ещё не летало</span></div>
+    <div class="kpi"><b>€28/га</b><span>тариф за проход (1 450 ₴)</span></div>
+    <div class="kpi"><b>10–30</b><span>дронов на одну станцию</span></div>
+    <div class="kpi"><b>450 нм · 20 Вт</b><span>синий лазер, пятно ≈ 5 мм (цель)</span></div>
+    <div class="kpi"><b>€750K</b><span>pre-seed на 18 месяцев</span></div>
+  </div>
+</header>
+
+<!-- 1 -->
+<section id="product">
+  <h2><span class="n">1</span>Продукт и модель</h2>
+  <h3>Проблема</h3>
+  <p>Гербицидом обрабатывают всё поле, хотя сорняки растут пятнами. Химия дорожает: наёмное опрыскивание в Польше подорожало на 77% с 2020 года. Резистентность растёт — уже 275 видов сорняков устойчивы хотя бы к одному классу гербицидов. ЕС закрепляет IPM с приоритетом нехимических методов.</p>
+
+  <h3>Как работает цикл</h3>
+  <div class="steps">
+    <div class="step"><i>01 · Картирование</i>Дрон-картограф с RTK снимает поле, станция отмечает сорняки и зоны риска.</div>
+    <div class="step"><i>02 · Запуск роя</i>Поле делится на сектора, которые раздаются дронам через «аукцион». Разряженные дроны уходят на зарядку, их место занимают заряженные.</div>
+    <div class="step"><i>03 · Выстрел</i>Дрон шлёт видео на станцию, станция возвращает команду «огонь» с упреждением. Гальванометр наводит луч, лазер стреляет.</div>
+    <div class="step"><i>04 · Журнал</i>Записывается каждый выстрел: координата, время, класс объекта, уверенность, статус.</div>
+    <div class="step"><i>05 · Отчёт</i>Агроном получает карту обработок и список зон для контрольного обхода.</div>
+  </div>
+
+  <h3>Состав пилотного комплекта</h3>
+  <ul>
+    <li>5 рабочих лазерных квадрокоптеров и 1 дрон-картограф с RTK и камерой.</li>
+    <li>Наземная станция: GPU-сервер, RTK-база, связь, питание, зарядка, безопасность.</li>
+    <li>ПО: планирование миссий, распределение задач, мониторинг, отчётность.</li>
+  </ul>
+
+  <h3>Целевые культуры</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Приоритет</th><th>Культуры</th><th>Почему</th></tr>
+    <tr><td><span class="tag">P1</span></td><td>Кукуруза, подсолнечник, соя, сахарная свёкла</td><td>Широкие междурядья (≥ 45 см) и дорогая химия</td></tr>
+    <tr><td><span class="tag warn">P2</span></td><td>Картофель, рапс, горох, фасоль, лук, морковь, капуста, томаты, тыква</td><td>Применимо, но нужны отдельные тесты безопасности для культуры</td></tr>
+    <tr><td><span class="tag muted">P3</span></td><td>Пшеница/ячмень, лён, сады/виноградники</td><td>Узкие междурядья, дешёвая химия; только картирование до отдельного пилота</td></tr>
+  </table></div>
+
+  <h3>Бизнес-модели в документах</h3>
+  <div class="grid2">
+    <div class="card"><h4>Услуга (основная)</h4><p>Фермер платит за гектар (€28 за проход, 20% предоплаты при бронировании). Оборудование фермер не покупает. Бронирование с картой и калькулятором уже работает на сайте.</p></div>
+    <div class="card"><h4>Франшиза</h4><p>Франчайзи покупает комплект и платит вступительный взнос, роялти и маркетинговый сбор. Melfield отвечает за ПО, диспетчеризацию и обновления модели.</p></div>
+    <div class="card"><h4>Продажа дронов + ПО</h4><p>Комплект продаётся с маржой 35%, плюс внедрение €3 000 и лицензия ПО €600 на дрон в год.</p></div>
+    <div class="card"><h4>География</h4><p>Разработка в Украине. Первые рынки ЕС — Польша и Чехия. Окончательно страна не выбрана.</p></div>
+  </div>
+  <div class="note info"><b>Позиционирование</b>Melfield не обещает «заменить всю химию». Это инструмент IPM для точечного нехимического контроля там, где культура, фаза и условия позволяют безопасно работать лазером. Все цифры по точности и эффективности — цели пилота, а не подтверждённые результаты.</div>
+</section>
+
+<!-- 2 -->
+<section id="arch">
+  <h2><span class="n">2</span>Техническая архитектура</h2>
+  <div class="note ok"><b>Ключевое решение: «мозг на земле»</b>На дроне нет GPU. Одна RTX 4090 на станции обслуживает 10–30 дронов. Поэтому дрон лёгкий (цель 2,6 кг), дешёвый и дольше летает, а новая модель ставится только на станцию. Обратная сторона: потеря связи означает для дрона потерю зрения, поэтому дрон обязан безопасно деградировать сам.</div>
+
+<pre>фермер ── HTTPS ──▶ riy-web (облако: Next.js + Fastify + PostgreSQL)
+                         │  Station API (mTLS/JWT): миссии, отчёты, телеметрия
+                         ▼
+                    riy-station (в поле: YOLO + TensorRT, RTK, планировщик роя)
+                         │  Swarm Link (UDP/CBOR, &lt; 30 мс)
+          ┌──────────────┼──────────────┐
+      riy-drone #1   riy-drone #2  …  riy-drone #30</pre>
+
+  <h3>Три репозитория (плюс мета-репозиторий <code>riy</code> с git-submodules)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Репозиторий</th><th>Роль</th><th>Содержимое</th></tr>
+    <tr><td><code>riy-web</code></td><td>Облако, коммерция</td><td>Лендинг (страницы Дрон/Станция/Рой), бронирование с картой, кабинет фермера, заказы, сметы. Формула цены — в одном месте (<code>packages/shared/src/pricing.ts</code>), её используют и браузер, и сервер. Никогда не участвует в управлении полётом.</td></tr>
+    <tr><td><code>riy-station</code></td><td>«Коллективный разум»</td><td>Декомпозиция поля, аукцион секторов (Contract Net), ротация на зарядку без остановки работы, расчёт упреждения, деконфликтация, симулятор <code>riy-sim</code>.</td></tr>
+    <tr><td><code>riy-drone</code></td><td>Борт</td><td><code>companion/</code> (Raspberry Pi CM4: камера, H.265, MAVLink-мост к Pixhawk) и <code>firmware/</code> (STM32: гальванометр, драйвер лазера, интерлоки).</td></tr>
+  </table></div>
+
+  <h3>Протокол — единый источник правды (<code>protocol/</code>)</h3>
+  <div class="table-wrap"><table>
+    <tr><th></th><th>Swarm Link (дрон ⇄ станция)</th><th>Station API (станция ⇄ облако)</th></tr>
+    <tr><td>Транспорт</td><td>UDP + CBOR, MTU ≤ 1200 байт, свой ARQ</td><td>HTTPS + JSON</td></tr>
+    <tr><td>Бюджет</td><td>RTT ≤ 30 мс, от кадра до выстрела ≤ 50 мс</td><td>секунды</td></tr>
+    <tr><td>Потери</td><td>допустимы: свежесть важнее полноты</td><td>недопустимы: ретраи и <code>Idempotency-Key</code></td></tr>
+    <tr><td>Безопасность</td><td>AES-256-GCM, ключ сессии по X25519</td><td>mTLS или station token</td></tr>
+  </table></div>
+  <p>Ретраи есть только у <code>assign</code> и <code>estop</code>. Команда <code>fire</code> повторно не отправляется: если она опоздала к моменту <code>fireAtT</code>, дрон отвечает <code>skipped_late</code>. Время синхронизируется по PPS от RTK, расхождение часов ±150 мкс. Цель задаётся в координатах гальванометра на будущий момент вместе с <code>aimRate</code>: дрон ничего не пересчитывает, только исполняет. Версии протокола — SemVer; станция с несовместимой мажорной версией получает статус <code>needs_update</code>.</p>
+
+  <h3>Бюджет задержек: от кадра до выстрела</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Этап</th><th class="num">мс</th><th>Где</th></tr>
+    <tr><td>Экспозиция</td><td class="num">8</td><td>дрон</td></tr>
+    <tr><td>Кодирование и передача</td><td class="num">12</td><td>дрон → станция</td></tr>
+    <tr><td>Детекция YOLO/TensorRT</td><td class="num">14</td><td>станция</td></tr>
+    <tr><td>Расчёт упреждения</td><td class="num">3</td><td>станция</td></tr>
+    <tr><td>Передача команды</td><td class="num">6</td><td>станция → дрон</td></tr>
+    <tr><td>Наведение гальванометра</td><td class="num">4</td><td>дрон</td></tr>
+    <tr><th>Итого</th><th class="num">47</th><th>дедлайн 50 мс (расчёт, не замер)</th></tr>
+  </table></div>
+
+  <h3>Безопасность и деградация</h3>
+  <p><b>Аппаратные локальные интерлоки лазера:</b> выстрел блокируется, если высота вне 0,4–2,5 м, наклон больше 12°, скорость больше 3 м/с, есть перегрев или связь пропала дольше 200 мс. Команда станции эти ограничения не обходит.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Событие</th><th>Реакция</th></tr>
+    <tr><td>Связь потеряна &lt; 2 с</td><td>Дрон продолжает маршрут, лазер заблокирован</td></tr>
+    <tr><td>Связь потеряна &gt; 2 с</td><td>Набор транзитной высоты, зависание</td></tr>
+    <tr><td>Связь потеряна &gt; 30 с</td><td>Возврат на станцию</td></tr>
+    <tr><td>GNSS деградировал до 3D</td><td>Работа останавливается, режим удержания</td></tr>
+    <tr><td>Заряд &lt; 30% / &lt; 22%</td><td>Заявка на ротацию / безусловный возврат</td></tr>
+    <tr><td>Станция потеряла GPU</td><td>Миссия на паузе, рой в режиме удержания</td></tr>
+  </table></div>
+  <p>Видео в облако не уходит, туда идёт только агрегат: карта покрытия, статистика выстрелов, телеметрия раз в 30–60 с.</p>
+  <p><b>Дизайн сайта</b> импортирован из Claude Design («Дизайн проєкту Рій»). Языковые версии — <code>/ua</code> и <code>/en</code>, три варианта героя для A/B-теста, карта бронирования работает как мок или через Google Maps по ключу.</p>
+</section>
+
+<!-- 3 -->
+<section id="status">
+  <h2><span class="n">3</span>Текущий статус и roadmap</h2>
+  <p>Главное правило: <b>«симулятор опережает железо»</b>. Поведение роя отлаживается в симуляторе, потому что в поле каждая ошибка стоит батареи, лазера или дрона.</p>
+  <div class="note ok"><b>Этап 0 — сделан</b>Мета-репозиторий и протокол; <code>riy-web</code> (лендинг, бронирование, бэкенд, Station API); <code>riy-station</code> (декомпозиция, аукцион, ротация, симулятор); <code>riy-drone</code> (скелет companion, драйвер гальванометра и лазера, интерлоки, бенчмарки).</div>
+
+  <h3>Что показали модели</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Обещание на сайте</th><th>Что показала модель</th><th>Статус</th></tr>
+    <tr><td>≈ 1,1 га/ч на дрон</td><td>0,5–0,7 га/ч с учётом перелётов и ротации</td><td><span class="tag warn">калибровка</span></td></tr>
+    <tr><td>≈ 20 мин полёта</td><td>19,9 мин при массе 2,6 кг</td><td><span class="tag">сходится</span></td></tr>
+    <tr><td>Работа на 1,6 м/с</td><td>Оптика держит только 0,6 м/с над сорняком</td><td><span class="tag danger">открыто</span></td></tr>
+  </table></div>
+  <div class="note danger"><b>Главная инженерная проблема — конус гальванометра</b>Пока длится импульс, цель уезжает из поля наведения, и облегчением дрона это не решить. Возможные решения: более мощный лазер (короче импульс), более широкий конус наведения, схема «быстро между сорняками, медленно над ними». Пока проблема не решена, экономика станции не сходится: выручка на дрон-час примерно на 40% ниже исходной модели.</div>
+
+  <h3>Этапы</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Этап</th><th>TRL</th><th>Что делаем</th><th>Критерий выхода</th></tr>
+    <tr><td>1. Рой в симуляторе</td><td>3</td><td>Энергомодель 12S, ветер, деконфликтация 30 дронов, замыкание цепочки симулятор → станция → фейковый дрон</td><td>0 конфликтов за 1 000 ч, покрытие ≥ 98% за проход</td></tr>
+    <tr><td>2. Один дрон в поле</td><td>4</td><td>Pixhawk 6X + RTK без лазера, телеметрия 20 Гц, лазер только на стенде</td><td>Реальный RTT, калибровка камера↔гальванометр ≤ 0,6 мрад</td></tr>
+    <tr><td>3. Первый выстрел</td><td>5</td><td>Цепочка от кадра до выстрела на железе, датасет ≥ 20 тыс. кадров (соя, кукуруза), участок 0,5 га</td><td>Precision ≥ 0,97 (ложный выстрел по культуре хуже пропуска)</td></tr>
+    <tr><td>4. Рой из трёх</td><td>6</td><td>3 дрона на одной GPU, реальная ротация</td><td>Первая коммерческая миссия: заказ → миссия → отчёт → счёт</td></tr>
+    <tr><td>5. Масштаб</td><td>6+</td><td>10 → 30 дронов, погода и логистика, кабинет фермера</td><td>Сертификация лазера, страховка, регуляторика БПЛА</td></tr>
+  </table></div>
+  <p><b>Что сознательно не делают рано:</b> вычисления на борту, свой автопилот (используют PX4), мобильное приложение до того, как начнут пользоваться веб-кабинетом, edge-оптимизацию модели.</p>
+</section>
+
+<!-- 4 -->
+<section id="ml">
+  <h2><span class="n">4</span>ML: распознавание сорняков</h2>
+  <p>Детекция рамками, классы <code>0=crop</code> и <code>1=weed</code>. Модель — <b>YOLO11n</b> (Ultralytics), обучение в Google Colab. Первый датасет — <b>PhenoBench v1.1.0</b>: сахарная свёкла, снимки с БПЛА, лицензия CC BY-SA 4.0.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Запуск</th><th>Данные</th><th class="num">AP50 weed</th><th class="num">Precision</th><th class="num">Recall</th><th>Вывод</th></tr>
+    <tr><td>Пробный, 25.09, Tesla T4</td><td>160 train / 64 val, 3 эпохи, 640 px</td><td class="num">0,007</td><td class="num">0</td><td class="num">0</td><td>Техническая проверка, сорняки не распознаются</td></tr>
+    <tr><td>Полный, 25–26.09</td><td>1 407 train / 772 val, 60 эпох, 1024 px</td><td class="num"><b>0,790</b></td><td class="num">0,821</td><td class="num">0,700</td><td>Первый осмысленный результат</td></tr>
+  </table></div>
+  <p>Повторный тест на одном кадре из официального test: 11 рамок <code>crop</code> и 5 рамок <code>weed</code>. Разметка test закрыта, поэтому точность на нём не посчитать.</p>
+  <div class="note warn"><b>Ограничения</b>Своих снимков нет, целевая культура для Украины не выбрана, независимого теста нет. Валидация PhenoBench использовалась для выбора модели, так что это не независимая оценка. До целевых precision 95–97% далеко.</div>
+  <h3>Кандидаты на следующие датасеты (<code>DATASETS.md</code>)</h3>
+  <ul>
+    <li><b>CropAndWeed</b> — много культур, но лицензия только некоммерческая.</li>
+    <li><b>smallSSD</b> — пшеница, CC BY-NC 4.0, съёмка наземным роботом.</li>
+    <li><b>Wheat-Weed-Dataset</b> — лицензия не проверена.</li>
+    <li><b>AgriDataValue</b> — корневой сельдерей, БПЛА, готовые YOLO-рамки.</li>
+  </ul>
+  <p>План: выбрать культуру → подобрать данные с похожим ракурсом → выделить отдельный украинский test по полям и вылетам, а не по случайным тайлам → проверить ошибки crop→weed и recall на маленьких сорняках.</p>
+
+  <h3>Целевые KPI пилота (из таблицы метрик)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Метрика</th><th>Цель</th><th>При провале</th></tr>
+    <tr><td>Recall сорняков</td><td>≥ 90%</td><td>Консервативнее порог, дообучить</td></tr>
+    <tr><td>Precision сорняков</td><td>≥ 95%</td><td>Блокировать класс или сцену</td></tr>
+    <tr><td>Ложное воздействие по культуре</td><td>≤ 1%, для P1 ≤ 0,5%</td><td>Немедленная остановка сценария</td></tr>
+    <tr><td>Ошибка локализации, p95</td><td>≤ 30 мм</td><td>Калибровка камеры, RTK, контура</td></tr>
+    <tr><td>Попадание в точку</td><td>≥ 90%</td><td>Снизить скорость</td></tr>
+    <tr><td>Биологическая эффективность (7–14 дней)</td><td>≥ 80%</td><td>Сменить дозу или исключить вид</td></tr>
+    <tr><td>Полнота журнала</td><td>100%</td><td>Миссия не закрывается</td></tr>
+  </table></div>
+  <p><b>Методика полевой валидации:</b> выбор поля (≥ 3 повторности) → ground truth → калибровка → безопасное воздействие → биологическая оценка на 0, 7 и 14 день → решение go / hold / no-go.</p>
+</section>
+
+<!-- 5 -->
+<section id="hw">
+  <h2><span class="n">5</span>Железо и BOM</h2>
+  <h3>Актуальная ветка — квадрокоптер (BOM на 09.09.2026)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Узел</th><th>Позиция</th><th class="num">грн</th></tr>
+    <tr><td>Рама</td><td>Tarot FY650 + удлинённые лучи под 15″</td><td class="num">7 000</td></tr>
+    <tr><td>Моторы ×4</td><td>T-Motor MN4112 KV420</td><td class="num">4 135 / шт</td></tr>
+    <tr><td>ESC ×4</td><td>T-Motor AIR 40A</td><td class="num">1 778 / шт</td></tr>
+    <tr><td>Батарея</td><td>Li-Pol 6S 6 000 мА·ч, 840 г</td><td class="num">4 800</td></tr>
+    <tr><td>Автопилот</td><td>Holybro Pixhawk 6X</td><td class="num">11 517</td></tr>
+    <tr><td>Companion</td><td>Raspberry Pi CM4 + IO board</td><td class="num">9 574</td></tr>
+    <tr><td>Интерлок</td><td>STM32H743 (для серии нужна своя PCB)</td><td class="num">1 325</td></tr>
+    <tr><td>RTK</td><td>Holybro H-RTK F9P Rover Lite</td><td class="num">17 380</td></tr>
+    <tr><td>Высотомер / связь</td><td>TFmini Plus / SIYI HM30 Air</td><td class="num">2 641 / 5 100</td></tr>
+    <tr><td>Камера</td><td>Arducam IMX296, global shutter</td><td class="num">9 783</td></tr>
+    <tr><td>Лазер</td><td>450 нм, 20 Вт, 24 V/PWM</td><td class="num">25 158</td></tr>
+    <tr><td>Гальванометр</td><td>2D, 20 kpps</td><td class="num">3 557</td></tr>
+    <tr><th colspan="2">Один прототип (с зарядным iCharger DX6)</th><th class="num">165 159</th></tr>
+  </table></div>
+  <p><b>База станции — 328 380 грн:</b> рабочая станция, RTX 4090, радиомодуль, RTK-база, монитор. Прицепа, генератора, зарядной фермы и запасных батарей в этой сумме нет.</p>
+  <div class="note warn"><b>Масса 2,6 кг не подтверждена</b>Одна батарея весит 840 г, модель закладывает 1,13 кг полезной нагрузки. Нужен стендовый контроль массы и тяги. Текущий BOM — выбор для прототипа, а не доказательство 2,6 кг и 20 минут полёта.</div>
+  <h3>Старая ветка — гексакоптер (<code>Agrodrone_Equipment_Specification.xlsx</code>)</h3>
+  <p>Рама 1000 мм, 6 моторов, пропеллеры 22″, 12S 22 000 мА·ч, взлётная масса 14–16 кг, автопилот Cube Orange+. Комплект со станцией — <b>640 500 грн</b>. Часть позиций отмечена как «заказано». Это более ранняя концепция, но юристы отмечают, что в документах до сих пор живут обе ветки.</p>
+</section>
+
+<!-- 6 -->
+<section id="econ">
+  <h2><span class="n">6</span>Экономика</h2>
+  <h3>Для фермера: сравнение цены прохода</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Способ</th><th class="num">€/га</th><th>Комментарий</th></tr>
+    <tr><td>Наёмное наземное опрыскивание, Польша</td><td class="num">43</td><td>Только услуга, без препарата</td></tr>
+    <tr><td>Дрон-опрыскиватель, Польша</td><td class="num">35–38</td><td>Melfield дешевле на 20–26%</td></tr>
+    <tr><td>Химия + внесение, Украина</td><td class="num">27–67</td><td>В среднем ≈ €46 (2 400 ₴)</td></tr>
+    <tr><td>Междурядная культивация с камерой</td><td class="num">61–81</td><td>Сорняки внутри ряда остаются</td></tr>
+    <tr><td><b>Лазерный проход Melfield</b></td><td class="num"><b>28</b></td><td>≈ на 40% дешевле химии в Украине</td></tr>
+  </table></div>
+  <h3>Экономия на гербицидах (Польша, без учёта внесения)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Культура</th><th class="num">Гербициды, €/га</th><th class="num">Разница, €/га</th><th class="num">Экономия</th></tr>
+    <tr><td>Пшеница</td><td class="num">36</td><td class="num">8</td><td class="num">22%</td></tr>
+    <tr><td>Кукуруза</td><td class="num">106</td><td class="num">78</td><td class="num">74%</td></tr>
+    <tr><td>Подсолнечник</td><td class="num">71</td><td class="num">43</td><td class="num">61%</td></tr>
+    <tr><td>Сахарная свёкла</td><td class="num">109</td><td class="num">81</td><td class="num">74%</td></tr>
+    <tr><td>Картофель</td><td class="num">87</td><td class="num">59</td><td class="num">68%</td></tr>
+    <tr><td>Соя</td><td class="num">49–129</td><td class="num">21–101</td><td class="num">43–78%</td></tr>
+  </table></div>
+  <p>Контекст рынка: пашня ЕС — 96,5 млн га, широкорядные культуры из топ-12 — <b>17,6 млн га</b>, рынок гербицидов Европы — <b>$5,7 млрд</b> (2025). Полная таблица по UA/PL/CZ/SK/UK — <code>pitch/costs-table.md</code>, источники — <code>pitch/sources.md</code>.</p>
+
+  <h3>Станция (модель, до железа)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Показатель</th><th>Значение</th></tr>
+    <tr><td>Производительность дрона</td><td>0,5–0,7 га/ч (симулятор)</td></tr>
+    <tr><td>Станция на 10–30 дронов</td><td>5–21 га/ч · 60–252 га за 12-часовой день</td></tr>
+    <tr><td>Сезон (180 дней без выходных)</td><td>10 800–45 360 га</td></tr>
+    <tr><td>Валовая выручка за сезон</td><td>€0,3–1,27 млн (день + ночь: €0,5–2,1 млн)</td></tr>
+    <tr><td>Операционные расходы за сезон</td><td>€45K в модели / ~€80K в деке</td></tr>
+    <tr><td>Окупаемость капзатрат станции</td><td>&lt; 1 сезона даже при минимальной производительности</td></tr>
+    <tr><td>Окупаемость дрона</td><td>17–30 рабочих дней</td></tr>
+  </table></div>
+
+  <h3>Коммерческие цены комплектов</h3>
+  <div class="table-wrap"><table>
+    <tr><th class="num">Дронов</th><th class="num">Станций</th><th class="num">Цена, €</th></tr>
+    <tr><td class="num">30</td><td class="num">1</td><td class="num">327 880</td></tr>
+    <tr><td class="num">60</td><td class="num">2</td><td class="num">632 340</td></tr>
+    <tr><td class="num">90</td><td class="num">3</td><td class="num">913 380</td></tr>
+    <tr><td class="num">120</td><td class="num">4</td><td class="num">1 171 000</td></tr>
+    <tr><td class="num">150</td><td class="num">5</td><td class="num">1 463 750</td></tr>
+  </table></div>
+  <p>Дрон — €5 656, наземная станция — €28 000 (одна на 30 дронов), автомобильный юнит — €130 200.</p>
+
+  <h3>Польский пилот и франшиза (<code>pilot-economics-pl.md</code>)</h3>
+  <ul>
+    <li><b>Первый запуск на 5 дронов — €158 202:</b> €21,5K железо, €54,7K доработка ПО (2 FTE × 6 мес.), €18,2K компьютерное зрение, €20K полевая валидация, €15K регуляторика, резерв 15%.</li>
+    <li>Цена для Польши — <b>120 PLN/га</b> (≈ €28): на 20–25% ниже дрон-опрыскивания.</li>
+    <li>Франчайзи вкладывает <b>€39 671</b>. EBITDA за сезон: 96K PLN (2 500 га) / <b>239K PLN</b> (4 000 га) / 382K PLN (5 500 га).</li>
+    <li>Франчайзер получает вход €5K, роялти 6% и маркетинговый сбор 2% (сбор идёт обособленно и маржой не считается).</li>
+  </ul>
+  <p>В финансовой модели (<code>Melfield model.xlsx</code>, 16 листов) параметры франшизы другие: вход €15K, роялти 10%, SaaS €600 на дрон в год, рекуррентная маржа 75%.</p>
+</section>
+
+<!-- 7 -->
+<section id="money">
+  <h2><span class="n">7</span>Раунд и гранты</h2>
+  <h3>Pre-seed €750K · 18 месяцев · SAFE или priced equity</h3>
+  <p>Финансирует этапы 2–3: от симулятора до лазерного дрона, который убил реальные сорняки в поле. Выход — TRL 5.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Статья</th><th class="num">€</th><th class="num">Доля</th></tr>
+    <tr><td>Команда (5 FTE × 18 мес.)</td><td class="num">410 000</td><td class="num">55%</td></tr>
+    <tr><td>Железо: полевой дрон, лазерный стенд, прототип станции</td><td class="num">86 580</td><td class="num">12%</td></tr>
+    <tr><td>Датасет (≥ 20 тыс. кадров) и полевые испытания</td><td class="num">75 000</td><td class="num">10%</td></tr>
+    <tr><td>Регуляторика, сертификация, IP</td><td class="num">50 000</td><td class="num">7%</td></tr>
+    <tr><td>Операционные расходы и резерв</td><td class="num">128 420</td><td class="num">17%</td></tr>
+  </table></div>
+  <h3>Лестница раундов</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Раунд</th><th>Период</th><th>Сумма</th><th>Станций</th><th>Выручка за сезон (модель)</th></tr>
+    <tr><td>Pre-seed</td><td>2026–28</td><td>€750K</td><td>0 → 1 дрон</td><td>нет, так задумано</td></tr>
+    <tr><td>Seed</td><td>2028</td><td>~€3M (в модели 2,5M)</td><td>3</td><td>€0,9–3,8M</td></tr>
+    <tr><td>Series A</td><td>2029–30</td><td>~€10M (в модели 8M)</td><td>15</td><td>€4,5–19M</td></tr>
+    <tr><td>Series B</td><td>2031+</td><td>~€25M (в модели 20M)</td><td>50</td><td>€15–63M</td></tr>
+  </table></div>
+  <h3>Грантовый конвейер (без размытия доли)</h3>
+  <div class="table-wrap"><table>
+    <tr><th>Программа</th><th>Сумма</th><th>Условие / дедлайн</th></tr>
+    <tr><td><b>EIT Food — Proof of Concept</b></td><td>до €100K</td><td><span class="tag danger">30.11.2026</span> нужен партнёр с оборотом ≥ €1 млрд</td></tr>
+    <tr><td>EIC Pre-Accelerator</td><td>€0,5–1M (покрытие 70%)</td><td>нужен TRL 4; 18.11.2027</td></tr>
+    <tr><td>Horizon Europe Cluster 6</td><td>€1–10M, консорциум</td><td>конкурсы откроются 20.04.2027</td></tr>
+  </table></div>
+  <p>Папка <code>funding/</code> — общая база из 29 европейских программ, экспортированная из Notion (EIC Accelerator/Transition/Pathfinder, Eurostars, LIFE, Cascade Funding, EIT и национальные программы FR/DE/AT/NO/SE/DK/CH/ES/BE/UK). Под Melfield она не адаптирована: многие программы требуют регистрации в конкретной стране.</p>
+  <p>Основатель по деку — <b>Andreii Furman</b>. Сайт и калькулятор бронирования, по деку, работают на <code>riy.happautomate.space</code>.</p>
+</section>
+
+<!-- 8 -->
+<section id="legal">
+  <h2><span class="n">8</span>Право и патенты (записка от 25.10.2026)</h2>
+  <div class="note info"><b>Главная мысль</b>Melfield — это авиационная система с опасным оптическим воздействием, а не обычная сельхозмашина с камерой. Патент, разрешение на полёт и соответствие продукции — три независимых результата, и один не заменяет другой.</div>
+  <h3>Ограничения на эксплуатацию</h3>
+  <ul>
+    <li><b>Украина:</b> гражданское воздушное пространство закрыто (NOTAM A0021/26). Согласия фермера недостаточно, нужны военные и авиационные согласования под конкретные координаты, дату и аппарат.</li>
+    <li><b>ЕС:</b> масса меньше 25 кг ещё не означает категорию Open. Рой, BVLOS и автономия — это категория <b>Specific</b> с ConOps и оценкой рисков SORA.
+      <ul>
+        <li><b>Польша (ULC):</b> регистрация оператора и обязательная страховка OC с 13.11.2025.</li>
+        <li><b>Чехия (ÚCL):</b> SORA 2.5 с 01.06.2026 и отдельные меры для лазеров 3B/4.</li>
+      </ul>
+    </li>
+    <li><b>Лазер Class 4</b> регулируется отдельно от полётов: защита работников (2006/25/EC), опасная зона, отражения, пожарная безопасность. Радиус зоны нельзя назначить по одной цифре «20 Вт».</li>
+    <li><b>Соответствие продукции:</b> одного «CE на весь проект» не бывает. Отдельно оцениваются дрон, лазерный узел, станция, радио и ПО. Новый регламент о машинах 2023/1230 вступает 20.01.2027, Cyber Resilience Act — 11.12.2027, AI Act для Annex I — 02.08.2028.</li>
+    <li>Уничтожение сорняка лучом, скорее всего, не подпадает под регулирование СЗР (1107/2009), но это не означает автоматической органической сертификации.</li>
+  </ul>
+  <h3>Рекомендуемый порядок испытаний</h3>
+  <div class="steps">
+    <div class="step"><i>1</i>Защищённый лазерный стенд</div>
+    <div class="step"><i>2</i>Один аппарат без лазера</div>
+    <div class="step"><i>3</i>Один аппарат с разрешённым сценарием</div>
+    <div class="step"><i>4</i>Несколько аппаратов (разрешение на один дрон не распространяется на флот)</div>
+  </div>
+  <h3>Патенты</h3>
+  <p>Патентовать «рой лазерных пропольщиков» не стоит: близкие решения уже опубликованы.</p>
+  <div class="table-wrap"><table>
+    <tr><th>Публикация</th><th>Почему важна</th></tr>
+    <tr><td>Chemspeed WO2024007088A1 / EP4551014B1</td><td>Самый близкий аналог: автономный воздушный рой с лазером. В п. 1 есть ограничение размера дрона 25 см, поэтому масса 2,6 кг сама по себе пункт не обходит.</td></tr>
+    <tr><td>Carbon Robotics US11602143B2, US12270903B2</td><td>Прогноз позиции цели, двухэтапное наведение</td></tr>
+    <tr><td>CN118790525A</td><td>Многороторный лазерный пропольщик (2024)</td></tr>
+    <tr><td>Terra WO2026069093A1, Verdant WO2025129164A1</td><td>Сканирующие головки, оптическая безопасность</td></tr>
+  </table></div>
+  <div class="table-wrap"><table>
+    <tr><th>Приоритет</th><th>Кандидат на патент</th></tr>
+    <tr><td><span class="tag">A1</span></td><td>Синхронизированное исполнение при удалённом зрении: <code>frame_meta</code> → расчёт в часах борта → координаты гальванометра + <code>aimRate</code> → локальное принятие или отмена</td></tr>
+    <tr><td><span class="tag">A2</span></td><td>Независимое локальное разрешение выстрела (архитектура полномочий и безопасного отказа)</td></tr>
+    <tr><td><span class="tag warn">B1–B3</span></td><td>Передача цели от картографа исполнителю; защита от повторного воздействия; дозирование по биологическому результату</td></tr>
+    <tr><td><span class="tag muted">C</span></td><td>Оптический или тепловой узел (только если появится новая компоновка)</td></tr>
+  </table></div>
+  <ul>
+    <li><b>Маршрут подачи:</b> Украина (проверка гостайны — 3 месяца) → в течение 12 месяцев EP или PCT → публикация через ~18 месяцев → национальная фаза через 31 месяц. Пошлины EPO только за подачу и поиск — €1 730.</li>
+    <li><b>Нужны три отдельные проверки:</b> патентоспособность, FTO (не нарушаем ли чужие патенты) и допуск к эксплуатации.</li>
+    <li><b>Лицензии:</b> у Ultralytics лицензия AGPL-3.0. Для продукта нужно выполнить её условия, купить Enterprise или заменить библиотеку. PhenoBench — CC BY-SA 4.0, некоммерческого запрета нет.</li>
+  </ul>
+</section>
+
+<!-- 9 -->
+<section id="files">
+  <h2><span class="n">9</span>Карта файлов</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Путь</th><th>Что внутри</th></tr>
+    <tr><td><code>Melfield — короткое описание решения.docx</code></td><td>Продукт в одной странице</td></tr>
+    <tr><td><code>Melfield — преимущества в цифрах.docx</code></td><td>Сравнение с альтернативами, цены комплектов</td></tr>
+    <tr><td><code>Melfield — экономия для агропроизводителя.docx</code></td><td>Экономия по культурам</td></tr>
+    <tr><td><code>Melfield — культуры, сорняки и метрики качества.xlsx</code></td><td>Матрица культур, KPI, методика испытаний</td></tr>
+    <tr><td><code>Melfield_legal_and_patent_memo_RU.docx</code></td><td>Юридическая и патентная записка</td></tr>
+    <tr><td><code>Agrodrone_Equipment_Specification.xlsx</code></td><td>Старая спецификация гексакоптера (копия есть в <code>docs/</code>)</td></tr>
+    <tr><td><code>docs/*.md</code></td><td>README, архитектура, протокол, roadmap, BOM, источник дизайна (в <code>.docx</code> — те же тексты)</td></tr>
+    <tr><td><code>pitch/*.pdf</code></td><td>Деки: инвесторский (17 слайдов), грантовый (13), «простыми словами» (10), каждый на EN и UA</td></tr>
+    <tr><td><code>pitch/Melfield model.xlsx</code></td><td>Финансовая модель, 16 листов</td></tr>
+    <tr><td><code>pitch/Pilot economics — Poland.*</code>, <code>costs-table.md</code>, <code>sources.md</code></td><td>Польский пилот, цены химии, источники</td></tr>
+    <tr><td><code>ML — распознавание сорняков/</code></td><td>README, реестр датасетов, Colab-блокнот, веса <code>best.pt</code>, отчёты двух запусков</td></tr>
+    <tr><td><code>funding/</code></td><td>База из 29 грантовых программ (CSV + карточки, Notion-экспорт)</td></tr>
+    <tr><td><code>photo/</code></td><td>3 изображения и видео, сгенерированные Gemini (маркетинг, не реальные фото)</td></tr>
+  </table></div>
+</section>
+
+<!-- gaps -->
+<section id="gaps">
+  <h2><span class="n" style="background:var(--warn-soft);color:var(--warn)">⚠</span>Нестыковки между документами</h2>
+  <div class="table-wrap"><table>
+    <tr><th>Что</th><th>Разные значения</th><th>Где</th></tr>
+    <tr><td>Себестоимость дрона</td><td>€2 806 · €3 000 · €3 175 · €4 040 · «~€5K»</td><td>Польский пилот · короткое описание · BOM · модель · дек</td></tr>
+    <tr><td>Станция</td><td>€6 314 (только вычисления) · €20 000–22 540 (с картографом) · ~€50K</td><td>Польский пилот · модель · дек</td></tr>
+    <tr><td>Операционные расходы станции за сезон</td><td>€45K · ~€80K</td><td>Модель · дек</td></tr>
+    <tr><td>Франшиза</td><td>Вход €5K, роялти 6% + 2% · вход €15K, роялти 10% + SaaS</td><td>Польский пилот · модель</td></tr>
+    <tr><td>Порог precision</td><td>≥ 95% · ≥ 0,97</td><td>Таблица KPI · roadmap и дек</td></tr>
+    <tr><td>Культура датасета</td><td>Обучали на свёкле · в планах соя и кукуруза</td><td>ML · roadmap</td></tr>
+    <tr><td>Конфигурация дрона</td><td>Квадрокоптер 2,6 кг · гексакоптер 14–16 кг</td><td>BOM · старый XLSX</td></tr>
+    <tr><td>Обещания на сайте</td><td>1,1 га/ч и 1,6 м/с · модель: 0,5–0,7 га/ч и 0,6 м/с</td><td>Лендинг · симулятор</td></tr>
+    <tr><td>Название</td><td>Melfield · РІЙ / RIY / ROY</td><td>Новые документы · деки, код, сайт</td></tr>
+  </table></div>
+</section>
+
+<!-- todo -->
+<section id="todo">
+  <h2><span class="n" style="background:var(--danger-soft);color:var(--danger)">!</span>Срочное и открытые вопросы</h2>
+  <div class="note danger"><b>Дедлайн через 27 дней</b>EIT Food Proof of Concept (до €100K) — 30.11.2026. Нужен корпоративный партнёр с оборотом от €1 млрд.</div>
+  <div class="note warn"><b>Риск раскрытия для патентов</b>Сайт открыт уже 1–1,5 месяца. Новые технические детали (механизмы A1/A2) лучше не публиковать, пока не решено, что патентовать.</div>
+  <h3>Вопросы к владельцу проекта (из юридической записки)</h3>
+  <ol>
+    <li>В какой стране регистрируются заявитель и производитель? Где и когда первый опыт: UA, PL, CZ?</li>
+    <li>Какая ветка основная: квадрокоптер 2,6 кг или гексакоптер 14–16 кг? Что уже собрано и измерено?</li>
+    <li>Первый сценарий: один или несколько дронов, VLOS или BVLOS, день или ночь, роли пилота и наблюдателя?</li>
+    <li>Есть ли паспорт и классификация конкретного лазера, схемы защит, результаты испытаний? Кто отвечает за безопасность?</li>
+    <li>Кто авторы A1 и A2 и какие у них договоры (прежние работодатели, университеты, гранты)?</li>
+    <li>Модель бизнеса: услуга своим флотом, продажа, аренда или франшиза? Страны производства и поставки, бюджет на патенты?</li>
+    <li>Какие лицензии Ultralytics и остального стека уже есть? Что получает клиент: устройство, исходники, модель, отчёты?</li>
+  </ol>
+</section>
+
+<footer>Собрано из папки «Melfield — документы проекта» 3 ноября 2026. Все производственные и экономические цифры — модельные и целевые значения из документов, а не измерения.</footer>
+</main>
+</div>
+</body>
+</html>

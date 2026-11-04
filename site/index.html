@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Melfield — laser weed control without herbicides</title>
+  <meta name="description" content="A swarm of electric drones finds weeds from the air and removes each one with a laser pulse. No herbicide, no soil disturbance, a digital weed map for your farm. Join the pilot.">
+  <meta name="theme-color" content="#1F5C3F">
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Melfield — one pulse of light for every weed">
+  <meta property="og:description" content="Precision laser weed control by a drone swarm. No herbicide on treated weeds. Join the pilot programme.">
+  <meta property="og:image" content="assets/img/og-image.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/style.css">
+  <script>
+    // Enables scroll-reveal styles only when JS runs; if main.js fails to start, content is shown anyway.
+    document.documentElement.classList.add('js');
+    setTimeout(function () { if (!window.__melfieldReady) document.documentElement.classList.remove('js'); }, 2500);
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="logo" href="#top" aria-label="Melfield — home">
+        <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="9" fill="#1F5C3F"/><path d="M9 23c6 0 11-4 13-12-6 1-11 5-13 12z" fill="none" stroke="#C6E86B" stroke-width="2.4" stroke-linejoin="round"/><circle cx="24" cy="23" r="2.4" fill="#C6E86B"/></svg>
+        <span>Melfield</span>
+      </a>
+
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav" aria-label="Open menu">
+        <span class="bar" aria-hidden="true"></span>
+        <span class="bar" aria-hidden="true"></span>
+        <span class="bar" aria-hidden="true"></span>
+      </button>
+
+      <nav id="site-nav" class="site-nav" aria-label="Main menu">
+        <a href="#how">How it works</a>
+        <a href="#crops">Crops</a>
+        <a href="#economics">Economics</a>
+        <a href="#pilot">Pilot</a>
+        <a href="#faq">FAQ</a>
+        <a class="btn btn-primary btn-sm nav-cta" href="#contact">Apply for the pilot</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section id="top" class="container hero">
+      <div class="hero-text" data-reveal>
+        <span class="eyebrow">Precision weed control without herbicides</span>
+        <h1>One pulse of light for every weed. The crop stays.</h1>
+        <p class="lead">A swarm of electric drones spots weeds from the air and removes each one with a laser pulse to its growing point. Nothing is sprayed, the soil is not disturbed, and your farm gets a digital weed map.</p>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="#contact">Join the pilot</a>
+          <a class="btn btn-outline" href="#how">How it works</a>
+        </div>
+        <dl class="hero-stats">
+          <div><dt>0&nbsp;L</dt><dd>herbicide per treated weed</dd></div>
+          <div><dt>≈&nbsp;5&nbsp;mm</dt><dd>laser spot (target)</dd></div>
+          <div><dt>24/7</dt><dd>works day and night</dd></div>
+        </dl>
+      </div>
+      <figure class="hero-media" data-reveal style="--reveal-delay: 150ms">
+        <img src="assets/img/drone-laser-1600.jpg"
+             srcset="assets/img/drone-laser-900.jpg 900w, assets/img/drone-laser-1600.jpg 1600w"
+             sizes="(max-width: 960px) 100vw, 50vw"
+             width="1600" height="893"
+             alt="A Melfield drone removing a weed with a laser between rows of maize"
+             fetchpriority="high">
+        <figcaption class="hero-badge"><span class="dot" aria-hidden="true"></span>Maize · weed detected · pulse confirmed</figcaption>
+      </figure>
+    </section>
+
+    <!-- Problem -->
+    <section class="section section-tint">
+      <div class="container">
+        <h2 data-reveal>To kill one weed, today you treat the whole field</h2>
+        <p class="section-lead" data-reveal>Weeds grow in patches, yet herbicide goes on in a blanket pass. It is expensive, leaves residues in soil and harvest — and works a little worse every year.</p>
+        <div class="grid grid-3" data-reveal-group>
+          <article class="card">
+            <p class="card-figure">€36–559</p>
+            <h3>per hectare per season</h3>
+            <p>Chemical crop protection in Europe, from Polish wheat to Czech potatoes — before the cost of applying it.</p>
+          </article>
+          <article class="card">
+            <p class="card-figure">+77%</p>
+            <h3>hired spraying</h3>
+            <p>In Poland the service rose from 103 to 182 PLN/ha between 2020 and 2025 (IERiGŻ).</p>
+          </article>
+          <article class="card">
+            <p class="card-figure">275</p>
+            <h3>resistant weed species</h3>
+            <p>Weed species already resistant to at least one herbicide class (WeedScience.org, 2026).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section id="how" class="section container">
+      <div class="section-head" data-reveal>
+        <h2>How Melfield works</h2>
+        <p>The station comes to your field, the swarm works through its plan, and you get a report for every hectare.</p>
+      </div>
+      <ol class="steps" data-reveal-group>
+        <li class="step"><span class="step-num">01</span><h3>Field map</h3><p>A scout drone with RTK surveys the field and marks weeds and risk zones.</p></li>
+        <li class="step"><span class="step-num">02</span><h3>Detection</h3><p>A computer-vision model tells the crop apart from the weed.</p></li>
+        <li class="step"><span class="step-num">03</span><h3>Swarm at work</h3><p>10–30 drones split the field into sectors and rotate through charging without stopping the job.</p></li>
+        <li class="step"><span class="step-num">04</span><h3>Pulse</h3><p>A 450&nbsp;nm laser hits the weed's growing point. The plant next to it stays untouched.</p></li>
+        <li class="step"><span class="step-num">05</span><h3>Report</h3><p>A treatment map and a list of zones for your agronomist's follow-up walk.</p></li>
+      </ol>
+    </section>
+
+    <!-- Benefits -->
+    <section class="section section-dark">
+      <div class="container split">
+        <figure class="split-media" data-reveal>
+          <img src="assets/img/agronomist-1600.jpg"
+               srcset="assets/img/agronomist-900.jpg 900w, assets/img/agronomist-1600.jpg 1600w"
+               sizes="(max-width: 960px) 100vw, 50vw"
+               width="1600" height="893" loading="lazy"
+               alt="An agronomist checks a field weed map on a tablet while a drone swarm works the field">
+        </figure>
+        <div class="split-text">
+          <h2 data-reveal>What your farm gets</h2>
+          <ul class="benefits" data-reveal-group>
+            <li><span class="check" aria-hidden="true">✓</span><div><h3>Pay per hectare, not for machinery</h3><p>The station and the swarm are ours. No equipment to buy, no operators to hire.</p></div></li>
+            <li><span class="check" aria-hidden="true">✓</span><div><h3>No chemical residues</h3><p>The laser uses no herbicide on a treated target and never touches the soil.</p></div></li>
+            <li><span class="check" aria-hidden="true">✓</span><div><h3>A digital weed map</h3><p>Every action is logged: coordinates, time, object class, confidence and result.</p></div></li>
+            <li><span class="check" aria-hidden="true">✓</span><div><h3>Part of your IPM</h3><p>A non-chemical tool where it delivers — not a replacement for your whole crop-protection plan.</p></div></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Crops -->
+    <section id="crops" class="section container">
+      <h2 data-reveal>Which crops</h2>
+      <p class="section-lead" data-reveal>We start with wide-row crops: clear row geometry and the most expensive chemical protection.</p>
+      <div class="grid grid-3" data-reveal-group>
+        <article class="card card-tint">
+          <span class="tag tag-solid">In the pilot</span>
+          <h3 class="card-title">Maize, sunflower, soybean, sugar beet</h3>
+          <p>Early growth stages, wide inter-rows. Targets: pigweed, goosefoot, barnyard grass, foxtail, ragweed.</p>
+        </article>
+        <article class="card card-tint">
+          <span class="tag tag-soft">Next stage</span>
+          <h3 class="card-title">Potatoes, peas, beans, vegetables</h3>
+          <p>Onion, carrot, cabbage, tomato, squash — after a separate crop-safety check.</p>
+        </article>
+        <article class="card card-tint">
+          <span class="tag tag-muted">Later</span>
+          <h3 class="card-title">Cereals, flax, orchards and vineyards</h3>
+          <p>Weed mapping first; laser treatment only after a dedicated pilot.</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Economics -->
+    <section id="economics" class="section section-tint">
+      <div class="container split split-top">
+        <div class="split-narrow" data-reveal>
+          <h2>What it costs</h2>
+          <p class="section-lead">Indicative pilot rate per hectare per pass, excluding VAT, compared with a season's herbicide budget in Poland.</p>
+          <div class="price-card">
+            <p class="price-label">Melfield rate</p>
+            <p class="price">€28<span> / ha</span></p>
+            <p class="price-example">Example, 100&nbsp;ha of maize: <b>€10,600</b> herbicide budget versus <b>€2,800</b> with Melfield.</p>
+          </div>
+        </div>
+        <div class="split-wide" data-reveal style="--reveal-delay: 120ms">
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Herbicide budget per crop compared with the Melfield rate</caption>
+              <thead><tr><th scope="col">Crop</th><th scope="col" class="num">Herbicides, €/ha</th><th scope="col" class="num">Melfield</th><th scope="col" class="num">Saving</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Sugar beet</th><td class="num" data-label="Herbicides">109</td><td class="num" data-label="Melfield">28</td><td class="num saving" data-label="Save">74%</td></tr>
+                <tr><th scope="row">Maize</th><td class="num" data-label="Herbicides">106</td><td class="num" data-label="Melfield">28</td><td class="num saving" data-label="Save">74%</td></tr>
+                <tr><th scope="row">Potatoes</th><td class="num" data-label="Herbicides">87</td><td class="num" data-label="Melfield">28</td><td class="num saving" data-label="Save">68%</td></tr>
+                <tr><th scope="row">Sunflower</th><td class="num" data-label="Herbicides">71</td><td class="num" data-label="Melfield">28</td><td class="num saving" data-label="Save">61%</td></tr>
+                <tr><th scope="row">Soybean</th><td class="num" data-label="Herbicides">49–129</td><td class="num" data-label="Melfield">28</td><td class="num saving" data-label="Save">43–78%</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="footnote">Saving is only the difference against the Polish herbicide budget (WODR, 2025). It excludes application cost, fuel and labour. We calculate your farm separately.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pilot -->
+    <section id="pilot" class="section container split split-top">
+      <div class="split-narrow" data-reveal>
+        <h2>Pilot programme</h2>
+        <p class="section-lead">We are recruiting farms for field validation. The pilot tests the technology on your crop — with a control plot and honest metrics.</p>
+        <p class="notice">Accuracy and efficacy figures are target KPIs until field trials are complete, not a guaranteed result.</p>
+      </div>
+      <dl class="kpis split-wide" data-reveal-group>
+        <div class="kpi"><dt>≥&nbsp;90%</dt><dd>of weeds detected (recall)</dd></div>
+        <div class="kpi"><dt>≤&nbsp;1%</dt><dd>false hits on the crop</dd></div>
+        <div class="kpi"><dt>≥&nbsp;80%</dt><dd>weed kill after 7–14 days</dd></div>
+        <div class="kpi"><dt>≤&nbsp;30&nbsp;mm</dt><dd>aiming error (p95)</dd></div>
+      </dl>
+    </section>
+
+    <!-- Safety -->
+    <section class="section section-tint section-compact">
+      <div class="container grid grid-4" data-reveal-group>
+        <h2 class="safety-title">Safety built into every drone</h2>
+        <div><h3>On-board laser interlocks</h3><p>No shot is possible at the wrong height, tilt or speed, or when overheating — whatever the station commands.</p></div>
+        <div><h3>Link lost, laser off</h3><p>If the link drops, the drone locks the laser, hovers or returns to the station.</p></div>
+        <div><h3>“When in doubt, don't fire”</h3><p>Hitting the crop costs more than missing a weed, so the model is tuned to be cautious.</p></div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section container container-narrow">
+      <h2 data-reveal>Frequently asked questions</h2>
+      <div class="faq" data-reveal-group>
+        <details>
+          <summary>Do I need to buy equipment?</summary>
+          <div class="faq-body"><p>No. You order a per-hectare service; we bring and run the station and drones.</p></div>
+        </details>
+        <details>
+          <summary>Does it fully replace herbicides?</summary>
+          <div class="faq-body"><p>No. Melfield is a precision non-chemical tool. Where the laser delivers, it replaces a herbicide pass; the rest we plan together with your agronomist.</p></div>
+        </details>
+        <details>
+          <summary>Can the laser damage my crop?</summary>
+          <div class="faq-body"><p>Crop safety is the pilot's main criterion. False hits are measured and have a hard stop threshold.</p></div>
+        </details>
+        <details>
+          <summary>How fast is a field done?</summary>
+          <div class="faq-body"><p>It depends on weed density, weather and swarm size. We measure real throughput on your field during the pilot.</p></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- Contact -->
+    <section id="contact" class="section section-brand">
+      <div class="container split split-top">
+        <div class="split-narrow" data-reveal>
+          <h2>Become a pilot farm</h2>
+          <p class="section-lead">Tell us about your field — we'll get in touch to discuss the crop and pilot terms.</p>
+          <p class="contact-direct">[PHONE] · [EMAIL]</p>
+        </div>
+        <form class="lead-form split-wide" action="contact.php" method="post" novalidate data-reveal style="--reveal-delay: 120ms">
+          <div class="field">
+            <label for="f-name">Name</label>
+            <input id="f-name" name="name" type="text" autocomplete="name" required maxlength="120">
+          </div>
+          <div class="field">
+            <label for="f-farm">Farm</label>
+            <input id="f-farm" name="farm" type="text" autocomplete="organization" maxlength="160">
+          </div>
+          <div class="field">
+            <label for="f-crop">Crop</label>
+            <select id="f-crop" name="crop">
+              <option>Maize</option>
+              <option>Sunflower</option>
+              <option>Soybean</option>
+              <option>Sugar beet</option>
+              <option>Other</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-area">Area, ha</label>
+            <input id="f-area" name="area" type="text" inputmode="decimal" maxlength="20">
+          </div>
+          <div class="field">
+            <label for="f-region">Region</label>
+            <input id="f-region" name="region" type="text" autocomplete="address-level1" maxlength="120">
+          </div>
+          <div class="field">
+            <label for="f-contact">Phone or email</label>
+            <input id="f-contact" name="contact" type="text" autocomplete="email" required maxlength="160">
+          </div>
+          <div class="field field-hp" aria-hidden="true">
+            <label for="f-website">Website</label>
+            <input id="f-website" name="website" type="text" tabindex="-1" autocomplete="off">
+          </div>
+          <div class="field field-full field-check">
+            <input id="f-consent" name="consent" type="checkbox" value="1" required>
+            <label for="f-consent">I agree that Melfield may store these details and contact me about the pilot. <a href="privacy.html">Privacy notice</a></label>
+          </div>
+          <button class="btn btn-primary field-full" type="submit">Send application</button>
+          <p class="form-status field-full" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© <span data-year>2026</span> Melfield</span>
+      <span>Precision weed control · Ukraine · Poland · Czechia</span>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js" defer></script>
+</body>
+</html>

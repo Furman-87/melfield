@@ -1,0 +1,2 @@
+# Applications are personal data: never serve this folder over HTTP.
+Require all denied

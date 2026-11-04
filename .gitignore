@@ -1,0 +1,8 @@
+# Internal startup documents stay local
+/Melfield — документы проекта/
+
+# Form leads (personal data)
+site/storage/*
+!site/storage/.htaccess
+
+.DS_Store
