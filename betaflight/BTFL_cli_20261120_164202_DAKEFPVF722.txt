@@ -1,0 +1,66 @@
+# 
+
+# diff all
+
+# version
+# Betaflight / STM32F7X2 (S7X2) 4.4.3 Mar 11 2024 / 13:53:23 (738127e7e) MSP API: 1.45
+
+# config: YES
+
+# start the command batch
+batch start
+
+# reset configuration to default settings
+defaults nosave
+
+board_name DAKEFPVF722
+manufacturer_id DAKE
+mcu_id 004300213433511931353834
+signature 
+
+# feature
+feature ESC_SENSOR
+
+# serial
+serial 0 1 57600 57600 0 115200
+
+# aux
+aux 0 0 0 1700 2100 0 0
+aux 1 1 1 1700 2100 0 0
+
+# rxfail
+rxfail 6 s 1000
+rxfail 7 s 1000
+rxfail 8 s 1000
+
+# master
+set acc_calibration = 63,-12,79,1
+set motor_pwm_protocol = DSHOT300
+set osd_canvas_width = 30
+set osd_canvas_height = 13
+
+profile 0
+
+profile 1
+
+profile 2
+
+profile 3
+
+# restore original profile selection
+profile 0
+
+rateprofile 0
+
+rateprofile 1
+
+rateprofile 2
+
+rateprofile 3
+
+# restore original rateprofile selection
+rateprofile 0
+
+# save configuration
+save
+# 

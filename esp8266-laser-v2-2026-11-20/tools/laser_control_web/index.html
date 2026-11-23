@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="laser-session-token" content="{{SESSION_TOKEN}}">
+  <meta name="color-scheme" content="light">
+  <title>Лазер · локальное управление</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <p class="eyebrow">ЛОКАЛЬНОЕ УПРАВЛЕНИЕ</p>
+        <h1>Лазер</h1>
+        <p class="subtitle">Один импульс с заданными PWM и длительностью.</p>
+      </div>
+      <span id="mode" class="mode" data-mode="unknown">ОЖИДАНИЕ СВЯЗИ</span>
+    </header>
+
+    <div id="simulation" class="simulation" hidden>
+      <strong>Режим симуляции</strong>
+      <span>Команды выполняются в симуляторе. Реальный лазер не управляется.</span>
+    </div>
+
+    <section id="status" class="status" data-phase="disconnected" aria-label="Состояние контроллера">
+      <div class="status-main"><span class="status-dot" aria-hidden="true"></span><strong id="phase" aria-live="polite">Отключён</strong><span id="connected-port">Нет подключения</span></div>
+      <p id="state-message"></p>
+      <p id="active-pulse" class="active-pulse" hidden></p>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section class="stop-panel" aria-label="Остановка лазера">
+      <div><h2>Остановить лазер</h2><p>Прервать текущий импульс и установить PWM 0%.</p></div>
+      <button id="stop" type="button">STOP</button>
+    </section>
+
+    <div class="workspace">
+      <section class="card connection" aria-labelledby="connection-title">
+        <p class="eyebrow">01 · ПОДКЛЮЧЕНИЕ</p>
+        <h2 id="connection-title">Контроллер</h2>
+        <label class="field-label" for="port">Порт</label>
+        <select id="port"><option value="">Поиск портов…</option></select>
+        <button id="refresh-ports" class="text-button" type="button">Обновить список портов</button>
+
+        <label class="check confirmation" for="power-off">
+          <input id="power-off" type="checkbox">
+          <span>Питание лазера <strong>24 В выключено</strong><small>Перед подключением или отключением.</small></span>
+        </label>
+        <div class="connection-actions">
+          <button id="connect" class="button secondary" type="button" disabled>Подключить</button>
+          <button id="disconnect" class="button subtle" type="button" disabled>Отключить</button>
+        </div>
+        <p class="help">После подключения включите питание только при готовом и закрытом кожухе.</p>
+      </section>
+
+      <section class="card pulse-card" aria-labelledby="pulse-title">
+        <p class="eyebrow">02 · ОДИН ИМПУЛЬС</p>
+        <h2 id="pulse-title">Параметры импульса</h2>
+        <div class="slider-field">
+          <div class="slider-heading"><label for="power">PWM</label><output id="power-value" for="power">50%</output></div>
+          <input id="power" type="range" min="0" max="100" step="1" value="50" aria-describedby="power-help">
+          <div class="range-limits"><span>0%</span><span>100%</span></div>
+          <p id="power-help" class="help">PWM — доля управляющего сигнала, а не измеренная оптическая мощность. При 0% выполняется STOP.</p>
+        </div>
+        <div class="slider-field duration-field">
+          <div class="slider-heading"><label for="duration">Длительность</label><output id="duration-value" for="duration">100 мс</output></div>
+          <input id="duration" type="range" min="20" max="10000" step="1" value="100">
+          <div class="range-limits"><span>20 мс</span><span>10 000 мс · 10 с</span></div>
+        </div>
+        <label class="check readiness" for="ready">
+          <input id="ready" type="checkbox">
+          <span><strong>Кожух закрыт, фокус подготовлен</strong><small>Подтверждаю готовность к одному импульсу.</small></span>
+        </label>
+        <button id="pulse" class="button primary" type="button" disabled>Дать один импульс</button>
+        <p class="pulse-note">Параметры фиксируются при нажатии. Автозапуска и повторов нет.</p>
+        <div class="result"><span>Последний результат</span><p id="last-result">Импульсов ещё не было</p></div>
+      </section>
+    </div>
+
+    <footer>Перед работой проверьте защиту глаз, кожух и отсутствие посторонних в зоне лазера.</footer>
+  </main>
+</body>
+</html>
