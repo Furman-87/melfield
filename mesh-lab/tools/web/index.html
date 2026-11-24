@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Станция роя</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --ink: #1b1f24; --muted: #6b7280; --line: #e3e6ea;
+  --grid: #eceef1; --link: #c3c8d0; --accent: #2563eb; --back: #059669; --gwc: #475569;
+  --ok: #15803d; --ok-bg: #dcfce7; --warn: #b45309; --warn-bg: #fef3c7;
+  --bad: #b91c1c; --bad-bg: #fee2e2; --stop: #dc2626; --stop-ink: #ffffff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115; --panel: #171a21; --ink: #e6e8eb; --muted: #9aa3ae; --line: #262b34;
+    --grid: #1e222a; --link: #3a414d; --accent: #60a5fa; --back: #34d399; --gwc: #94a3b8;
+    --ok: #4ade80; --ok-bg: #12301d; --warn: #fbbf24; --warn-bg: #33270b;
+    --bad: #f87171; --bad-bg: #3a1414; --stop: #ef4444; --stop-ink: #ffffff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 14px 20px;
+  background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; }
+h1 { font-size: 17px; margin: 0; font-weight: 650; }
+.gw { color: var(--muted); font-size: 13px; }
+.gw b { color: var(--ink); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.spacer { flex: 1; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+  border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.estop { background: var(--stop); color: var(--stop-ink); border: none; font-weight: 700; letter-spacing: .04em;
+  padding: 10px 22px; font-size: 15px; border-radius: 10px; }
+.estop:hover { filter: brightness(1.08); }
+main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 16px; padding: 16px 20px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.phead { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.phead h2 { margin: 0; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 5px; }
+.legend label { cursor: pointer; }
+.hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+.rangebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+.rangebar input[type=range] { flex: 1; min-width: 160px; accent-color: var(--accent); }
+.rangebar b { font-family: var(--mono); min-width: 70px; display: inline-block; }
+svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select: none; }
+.cards { display: grid; gap: 10px; }
+.card { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+.card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.id { font-family: var(--mono); font-weight: 700; font-size: 16px; }
+.badge { font-size: 11px; font-weight: 650; padding: 2px 8px; border-radius: 999px; }
+.s-ONLINE { color: var(--ok); background: var(--ok-bg); }
+.s-DEGRADED { color: var(--warn); background: var(--warn-bg); }
+.s-LOST, .st-ESTOP, .st-FAILSAFE { color: var(--bad); background: var(--bad-bg); }
+.st { color: var(--muted); background: var(--grid); }
+.kv { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 10px; margin: 8px 0; font-size: 12px; }
+.kv span { color: var(--muted); display: block; font-size: 11px; }
+.kv b { font-family: var(--mono); font-weight: 600; }
+.acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.acts button { padding: 4px 10px; font-size: 13px; }
+.fire { color: var(--bad); }
+.empty { color: var(--muted); padding: 12px 0; }
+#estopBox .line { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 13px; padding: 2px 0; }
+.okc { color: var(--ok); } .badc { color: var(--bad); } .warnc { color: var(--warn); }
+.pk { padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.pk:first-child { border-top: none; }
+.pk .top { display: flex; justify-content: space-between; gap: 8px; }
+.pk .what { font-weight: 600; }
+.pk .ms { font-family: var(--mono); color: var(--muted); }
+.route { font-family: var(--mono); font-size: 12px; margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.hop { padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); }
+.hop.relay { border-color: var(--warn); color: var(--warn); font-weight: 700; }
+.arrow-out { color: var(--accent); } .arrow-back { color: var(--back); }
+.log { grid-column: 1 / -1; }
+#log { font-family: var(--mono); font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap;
+  word-break: break-word; margin: 0; color: var(--ink); }
+#log .ev-bad { color: var(--bad); } #log .ev-ok { color: var(--ok); } #log .ev-op { color: var(--accent); } #log .ev-gw { color: var(--muted); }
+.side { display: grid; gap: 16px; align-content: start; }
+@media (max-width: 860px) {
+  header { padding: 12px 16px; }
+  main { grid-template-columns: 1fr; padding: 12px 16px; }
+  .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Станция роя</h1>
+  <div class="gw" id="gw">шлюз: подключаемся…</div>
+  <div class="spacer"></div>
+  <button id="resumeAll">RESUME всем</button>
+  <button class="estop" id="estop" title="Пробел — тоже ESTOP">ESTOP</button>
+</header>
+<main>
+  <section class="panel">
+    <div class="phead">
+      <h2>Поле и радиосвязи</h2>
+      <div class="legend">
+        <span><i style="border-color: var(--link)"></i>радиосвязь</span>
+        <span><i style="border-color: var(--accent)"></i>команда</span>
+        <span><i style="border-color: var(--back)"></i>ответ</span>
+        <span><i style="border-color: var(--bad); border-top-style: dashed"></i>BLOCK</span>
+        <label><input type="checkbox" id="showTelem" checked> телеметрия</label>
+        <label><input type="checkbox" id="slow" checked> замедлить</label>
+      </div>
+    </div>
+    <div class="rangebar">
+      <span>Радиус связи:</span>
+      <input type="range" id="range" min="0" max="800" step="25" value="0" aria-label="Радиус связи">
+      <b id="rangeVal">выкл</b>
+    </div>
+    <svg id="map" viewBox="0 0 640 420" role="img" aria-label="Карта дронов и радиосвязей">
+      <g id="gGrid"></g><g id="gLinks"></g><g id="gAnim"></g><g id="gNodes"></g>
+    </svg>
+    <div class="hint" id="mapHint">Выбери дрон справа и кликни по полю — он полетит туда. Задай радиус связи и уведи
+      дрон за круг шлюза: прямая связь порвётся, и пакеты пойдут через соседа, если тот ещё в зоне.</div>
+  </section>
+  <div class="side">
+    <section class="panel">
+      <h2>Дроны</h2>
+      <div class="cards" id="cards"><div class="empty">Ждём телеметрию…</div></div>
+    </section>
+    <section class="panel">
+      <h2>Пути последних команд</h2>
+      <div id="packets"><div class="empty">Команд ещё не было</div></div>
+      <div class="hint">Оранжевым — ретранслятор. На карте полёт замедлен; в реальности весь путь туда и обратно — 10–15 мс.</div>
+    </section>
+    <section class="panel">
+      <h2>Последний ESTOP</h2>
+      <div id="estopBox"><div class="empty">Не отправлялся</div></div>
+    </section>
+  </div>
+  <section class="panel log">
+    <h2>События</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+const GW_POS = [-60, 220];       // шлюз рисуем на краю поля
+let selected = null;
+let state = null;
+const targets = {};               // последняя точка goto по каждому дрону
+const nodePos = {};               // id -> [sx, sy] на экране, обновляется при каждой отрисовке
+const anims = [];                 // летящие пакеты
+let lastPid = null;
+
+function send(cmd) {
+  return fetch("/api/cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd }) });
+}
+function el(tag, attrs = {}, text) {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const statusColor = (d) => d.status === "LOST" ? css("--bad") : d.status === "DEGRADED" ? css("--warn")
+  : (d.state === "ESTOP" || d.state === "FAILSAFE") ? css("--bad") : css("--ok");
+
+// ----- масштаб поля -----
+function bounds(drones) {
+  let maxX = 600, maxY = 400, minX = -100, minY = 0;
+  const pts = drones.map((d) => [d.x, d.y]).concat(Object.values(targets), [GW_POS]);
+  for (const [x, y] of pts) { maxX = Math.max(maxX, x + 50); maxY = Math.max(maxY, y + 50); minX = Math.min(minX, x - 50); minY = Math.min(minY, y - 50); }
+  return { minX, minY, w: maxX - minX, h: maxY - minY };
+}
+const PAD = 30, W = 640 - 2 * PAD, H = 420 - 2 * PAD;
+const scale = (b) => Math.min(W / b.w, H / b.h);
+const toScreen = (b, x, y) => [PAD + (x - b.minX) * scale(b), 420 - PAD - (y - b.minY) * scale(b)];
+const toField = (b, sx, sy) => [b.minX + (sx - PAD) / scale(b), b.minY + (420 - PAD - sy) / scale(b)];
+
+let lastBounds = null;
+function drawMap(drones) {
+  const b = bounds(drones);
+  lastBounds = b;
+  const grid = $("gGrid"), links = $("gLinks"), nodes = $("gNodes");
+  grid.replaceChildren(); links.replaceChildren(); nodes.replaceChildren();
+  const step = b.w > 1500 ? 500 : 100;
+  for (let x = Math.ceil(b.minX / step) * step; x <= b.minX + b.w; x += step) {
+    const [sx] = toScreen(b, x, 0);
+    grid.append(el("line", { x1: sx, y1: PAD - 10, x2: sx, y2: 420 - PAD, stroke: css("--grid") }));
+    grid.append(el("text", { x: sx, y: 420 - PAD + 16, "text-anchor": "middle", "font-size": 10, fill: css("--muted") }, x));
+  }
+  for (let y = Math.ceil(b.minY / step) * step; y <= b.minY + b.h; y += step) {
+    const [, sy] = toScreen(b, 0, y);
+    grid.append(el("line", { x1: PAD, y1: sy, x2: 640 - PAD + 10, y2: sy, stroke: css("--grid") }));
+    grid.append(el("text", { x: PAD - 6, y: sy + 3, "text-anchor": "end", "font-size": 10, fill: css("--muted") }, y));
+  }
+  grid.append(el("text", { x: 640 - PAD, y: 420 - 6, "text-anchor": "end", "font-size": 10, fill: css("--muted") }, "см"));
+
+  // позиции узлов
+  for (const k of Object.keys(nodePos)) delete nodePos[k];
+  const gwId = state.gw_id;
+  if (gwId) nodePos[gwId] = toScreen(b, ...GW_POS);
+  for (const d of drones) nodePos[d.id] = toScreen(b, d.x, d.y);
+
+  // круги дальности: вокруг шлюза и выбранного дрона
+  const R = (state.range || 0) * scale(b);
+  if (R > 0) {
+    const centers = [];
+    if (gwId) centers.push([nodePos[gwId], css("--gwc")]);
+    if (selected && nodePos[selected]) centers.push([nodePos[selected], css("--accent")]);
+    for (const [[cx, cy], color] of centers)
+      links.append(el("circle", { cx, cy, r: R, fill: color, "fill-opacity": 0.06, stroke: color, "stroke-opacity": 0.5, "stroke-dasharray": "6 5" }));
+  }
+
+  // радиосвязи: кого слышит шлюз + кого слышат дроны
+  const edges = new Set();
+  const add = (a, c) => { if (a && c && a !== c && nodePos[a] && nodePos[c]) edges.add([a, c].sort().join("|")); };
+  for (const n of state.gw_nbrs || []) add(gwId, n);
+  for (const d of drones) if (d.status !== "LOST") for (const n of d.nbrs || []) add(d.id, n);
+  for (const e of edges) {
+    const [a, c] = e.split("|");
+    links.append(el("line", { x1: nodePos[a][0], y1: nodePos[a][1], x2: nodePos[c][0], y2: nodePos[c][1],
+      stroke: css("--link"), "stroke-width": 2 }));
+  }
+  for (const d of drones) {
+    if (!d.blocked || !gwId) continue;
+    const [x1, y1] = nodePos[gwId], [x2, y2] = nodePos[d.id];
+    links.append(el("line", { x1, y1, x2, y2, stroke: css("--bad"), "stroke-width": 1.5, "stroke-dasharray": "5 5" }));
+    links.append(el("text", { x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 5, "text-anchor": "middle", "font-size": 10,
+      "font-weight": 700, fill: css("--bad") }, "BLOCK"));
+  }
+
+  // цели
+  for (const d of drones) {
+    const t = targets[d.id];
+    if (!t || d.state !== "MOVING") continue;
+    const [sx, sy] = nodePos[d.id], [tx, ty] = toScreen(b, t[0], t[1]);
+    nodes.append(el("line", { x1: sx, y1: sy, x2: tx, y2: ty, stroke: css("--muted"), "stroke-dasharray": "3 4" }));
+    nodes.append(el("circle", { cx: tx, cy: ty, r: 4, fill: "none", stroke: css("--muted") }));
+  }
+  // шлюз
+  if (gwId) {
+    const [gx, gy] = nodePos[gwId];
+    nodes.append(el("rect", { x: gx - 14, y: gy - 14, width: 28, height: 28, rx: 6,
+      fill: state.gw_ok ? css("--gwc") : css("--warn") }));
+    nodes.append(el("text", { x: gx, y: gy + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: "#fff" }, gwId));
+    nodes.append(el("text", { x: gx, y: gy - 20, "text-anchor": "middle", "font-size": 10, fill: css("--muted") }, "ШЛЮЗ"));
+  }
+  // дроны
+  for (const d of drones) {
+    const [sx, sy] = nodePos[d.id];
+    if (d.id === selected) nodes.append(el("circle", { cx: sx, cy: sy, r: 17, fill: "none", stroke: css("--accent"), "stroke-width": 2 }));
+    nodes.append(el("circle", { cx: sx, cy: sy, r: 12, fill: statusColor(d), opacity: d.status === "LOST" ? 0.45 : 0.92 }));
+    nodes.append(el("text", { x: sx, y: sy + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: "#fff" }, d.id));
+    nodes.append(el("text", { x: sx, y: sy - 19, "text-anchor": "middle", "font-size": 10, fill: css("--muted") }, d.state));
+  }
+}
+
+// ----- анимация пакетов -----
+// Пакет — цепочка узлов. Команда: шлюз -> … -> дрон (синим), затем дрон -> … -> шлюз (зелёным).
+function enqueue(p) {
+  const slow = $("slow").checked;
+  if (p.kind === "telem") {
+    if (!$("showTelem").checked || p.back.length < 2) return;
+    anims.push({ legs: [{ nodes: p.back, color: css("--back"), r: 3, opacity: 0.45 }], hopMs: slow ? 260 : 60, start: performance.now() });
+    return;
+  }
+  const outColor = p.kind === "estop" ? css("--stop") : css("--accent");
+  const backColor = p.result === "REJECTED" ? css("--warn") : css("--back");
+  const legs = [];
+  if (p.out.length >= 2) legs.push({ nodes: p.out, color: outColor, r: 6, opacity: 1, label: p.what });
+  if (p.back.length >= 2) legs.push({ nodes: p.back, color: backColor, r: 6, opacity: 1, label: p.result === "OK" ? "ACK" : p.result });
+  if (legs.length) anims.push({ legs, hopMs: slow ? 550 : 120, start: performance.now() });
+}
+
+function frame(now) {
+  const g = $("gAnim");
+  g.replaceChildren();
+  for (let i = anims.length - 1; i >= 0; i--) {
+    const a = anims[i];
+    let t = (now - a.start) / a.hopMs;     // сколько прыжков пройдено (дробно)
+    let drawn = false;
+    for (const leg of a.legs) {
+      const hops = leg.nodes.length - 1;
+      if (t > hops) { t -= hops; continue; }
+      const k = Math.floor(t), f = t - k;
+      const p0 = nodePos[leg.nodes[k]], p1 = nodePos[leg.nodes[Math.min(k + 1, hops)]];
+      if (p0 && p1) {
+        const x = p0[0] + (p1[0] - p0[0]) * f, y = p0[1] + (p1[1] - p0[1]) * f;
+        // уже пройденные участки этой цепочки
+        for (let j = 0; j < k; j++) {
+          const q0 = nodePos[leg.nodes[j]], q1 = nodePos[leg.nodes[j + 1]];
+          if (q0 && q1) g.append(el("line", { x1: q0[0], y1: q0[1], x2: q1[0], y2: q1[1], stroke: leg.color,
+            "stroke-width": leg.r > 4 ? 3 : 1.5, opacity: 0.35 * leg.opacity }));
+        }
+        g.append(el("line", { x1: p0[0], y1: p0[1], x2: x, y2: y, stroke: leg.color, "stroke-width": leg.r > 4 ? 3 : 1.5, opacity: leg.opacity }));
+        g.append(el("circle", { cx: x, cy: y, r: leg.r, fill: leg.color, opacity: leg.opacity }));
+        if (leg.label) g.append(el("text", { x: x + 9, y: y - 8, "font-size": 11, "font-weight": 700, fill: leg.color },
+          `${leg.label} · прыжок ${k + 1}/${hops}`));
+      }
+      drawn = true;
+      break;
+    }
+    if (!drawn) anims.splice(i, 1);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ----- клик по полю -----
+$("map").addEventListener("click", (ev) => {
+  if (!selected || !lastBounds) { $("mapHint").textContent = "Сначала выбери дрон справа."; return; }
+  const svg = $("map");
+  const pt = svg.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  let [x, y] = toField(lastBounds, p.x, p.y);
+  x = Math.round(x / 10) * 10; y = Math.round(y / 10) * 10;
+  targets[selected] = [x, y];
+  send(`goto ${selected} ${x} ${y}`);
+  $("mapHint").textContent = `${selected} → (${x}, ${y}) см`;
+});
+
+// ----- карточки, пакеты, ESTOP, журнал -----
+function kv(label, value) { const d = document.createElement("div"); d.innerHTML = `<span></span><b></b>`; d.children[0].textContent = label; d.children[1].textContent = value; return d; }
+function btn(text, cls, fn, disabled) {
+  const b = document.createElement("button"); b.textContent = text; if (cls) b.className = cls; b.disabled = !!disabled;
+  b.addEventListener("click", (e) => { e.stopPropagation(); fn(); }); return b;
+}
+function routeEl(nodes, arrowCls) {
+  const r = document.createElement("div"); r.className = "route";
+  nodes.forEach((n, i) => {
+    if (i) { const a = document.createElement("span"); a.className = arrowCls; a.textContent = "→"; r.append(a); }
+    const h = document.createElement("span");
+    h.className = "hop" + (i > 0 && i < nodes.length - 1 ? " relay" : "");
+    h.textContent = n; r.append(h);
+  });
+  return r;
+}
+
+function drawCards(drones) {
+  const box = $("cards");
+  if (!drones.length) { box.innerHTML = `<div class="empty">Ждём телеметрию…</div>`; return; }
+  box.replaceChildren();
+  for (const d of drones) {
+    const c = document.createElement("div");
+    c.className = "card" + (d.id === selected ? " sel" : "");
+    c.addEventListener("click", () => { selected = d.id; render(); });
+    const row = document.createElement("div"); row.className = "row";
+    const id = document.createElement("span"); id.className = "id"; id.textContent = d.id;
+    const s = document.createElement("span"); s.className = `badge s-${d.status}`; s.textContent = d.status;
+    const st = document.createElement("span"); st.className = `badge st st-${d.state}`; st.textContent = d.state;
+    row.append(id, s, st);
+    if (d.blocked) { const bl = document.createElement("span"); bl.className = "badge s-DEGRADED"; bl.textContent = "BLOCKED"; row.append(bl); }
+    const grid = document.createElement("div"); grid.className = "kv";
+    grid.append(kv("позиция, см", `${d.x}, ${d.y}`), kv("батарея", `${(d.batt / 1000).toFixed(2)} В`),
+      kv("выстрелов", d.shots), kv("прыжков", d.hops), kv("последний пакет", `${d.age} с`), kv("потери 10 с", `${d.loss}%`),
+      kv("путь телеметрии", (d.path || []).join(" → ") || "—"), kv("слышит", (d.nbrs || []).join(", ") || "никого"));
+    const acts = document.createElement("div"); acts.className = "acts";
+    acts.append(
+      btn("FIRE", "fire", () => send(`fire ${d.id}`), d.state !== "HOLD" || d.status === "LOST"),
+      btn("RESUME", "", () => send(`resume ${d.id}`), !(d.state === "ESTOP" || d.state === "FAILSAFE")),
+      btn(d.blocked ? "UNBLOCK" : "BLOCK", "", () => send(`${d.blocked ? "unblock" : "block"} ${d.id}`)),
+    );
+    c.append(row, grid, acts);
+    box.append(c);
+  }
+}
+
+function drawPackets(packets) {
+  const box = $("packets");
+  const list = packets.filter((p) => p.kind !== "telem").slice(-6).reverse();
+  if (!list.length) return;
+  box.replaceChildren();
+  for (const p of list) {
+    const d = document.createElement("div"); d.className = "pk";
+    const top = document.createElement("div"); top.className = "top";
+    const w = document.createElement("span"); w.className = "what";
+    w.textContent = `${p.what} → ${p.node}`;
+    if (p.result === "REJECTED") w.classList.add("warnc");
+    const ms = document.createElement("span"); ms.className = "ms";
+    ms.textContent = `${p.ms} мс · ${Math.max(p.out.length - 1, 0)}+${Math.max(p.back.length - 1, 0)} прыжка · ${p.result}`;
+    top.append(w, ms);
+    d.append(top, routeEl(p.out, "arrow-out"), routeEl(p.back, "arrow-back"));
+    box.append(d);
+  }
+}
+
+function drawEstop(e) {
+  const box = $("estopBox");
+  if (!e) return;
+  box.replaceChildren();
+  const head = document.createElement("div"); head.className = "line";
+  const missing = e.expect.filter((n) => !(n in e.acked));
+  const status = !e.done ? ["рассылаем…", "warnc"] : missing.length ? ["НЕ подтвердили все", "badc"] : ["подтвердили все", "okc"];
+  head.innerHTML = `<span></span><span></span>`;
+  head.children[0].textContent = `#${e.id}, ${e.age} с назад`;
+  head.children[1].textContent = status[0]; head.children[1].className = status[1];
+  box.append(head);
+  for (const n of e.expect) {
+    const l = document.createElement("div"); l.className = "line";
+    l.innerHTML = `<span></span><span></span>`;
+    l.children[0].textContent = n;
+    if (n in e.acked) { l.children[1].textContent = `${e.acked[n]} мс`; l.children[1].className = "okc"; }
+    else { l.children[1].textContent = e.done ? "нет ответа → сам уйдёт в FAILSAFE" : "ждём"; l.children[1].className = e.done ? "badc" : "warnc"; }
+    box.append(l);
+  }
+}
+
+function drawLog(log) {
+  const pre = $("log");
+  const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+  pre.replaceChildren();
+  for (const line of log) {
+    const s = document.createElement("div");
+    s.textContent = line;
+    if (/NOT confirmed|NO ACK|REJECTED|LOST|FAILSAFE|ERR/.test(line)) s.className = "ev-bad";
+    else if (/>>>/.test(line)) s.className = "ev-op";
+    else if (/confirmed by all|: OK in|-> ONLINE/.test(line)) s.className = "ev-ok";
+    else if (/GW:/.test(line)) s.className = "ev-gw";
+    pre.append(s);
+  }
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+let rangeDragging = false;
+function syncRange() {
+  const v = state.range || 0;
+  if (!rangeDragging) $("range").value = v;
+  const shown = rangeDragging ? +$("range").value : v;
+  $("rangeVal").textContent = shown ? `${shown} см` : "выкл";
+}
+$("range").addEventListener("input", () => { rangeDragging = true; syncRange(); });
+$("range").addEventListener("change", () => { send(`range ${$("range").value}`); setTimeout(() => { rangeDragging = false; }, 600); });
+
+function render() {
+  if (!state) return;
+  syncRange();
+  const g = $("gw");
+  g.innerHTML = `<span class="dot"></span>шлюз: <b></b>`;
+  g.children[0].style.background = state.gw_ok ? css("--ok") : state.port_ok ? css("--warn") : css("--bad");
+  g.children[1].textContent = state.gw_ok ? state.gw_id : state.port_ok ? "назначаем…" : "USB отключён, переподключаемся…";
+  if (selected && !state.drones.some((d) => d.id === selected)) selected = null;
+  drawMap(state.drones);
+  drawCards(state.drones);
+  drawPackets(state.packets || []);
+  drawEstop(state.estop);
+  drawLog(state.log);
+}
+
+let failures = 0;
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    state = await r.json();
+    failures = 0;
+    const packets = state.packets || [];
+    const maxPid = packets.reduce((m, p) => Math.max(m, p.pid), 0);
+    if (lastPid === null || maxPid < lastPid) lastPid = maxPid;   // открыли страницу или сервер перезапустился
+    for (const p of packets) if (p.pid > lastPid) enqueue(p);
+    lastPid = Math.max(lastPid, maxPid);
+    render();
+  } catch (e) {
+    if (++failures > 3) { $("gw").textContent = "нет связи со станцией (сервер остановлен?)"; }
+  }
+  setTimeout(poll, 250);
+}
+
+$("estop").addEventListener("click", () => send("estop"));
+$("resumeAll").addEventListener("click", () => send("resume all"));
+document.addEventListener("keydown", (e) => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
+poll();
+</script>
+</body>
+</html>

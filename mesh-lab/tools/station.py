@@ -1,0 +1,296 @@
+"""Станция роя (шаг 4): реестр дронов, команды с подтверждением, ESTOP с повторами.
+
+Запуск:
+  ~/.platformio/penv/bin/python -I tools/station.py <port> <seconds> ["t:команда" ...]
+  seconds = 0 — интерактивный режим, команды вводятся с клавиатуры, выход Ctrl+C.
+
+Команды:
+  goto <id> <x> <y>   лететь в точку (см)       fire <id>       «выстрел» (только в HOLD)
+  resume <id|all>     выйти из ESTOP/FAILSAFE   estop           остановить всех
+  block <id> / unblock <id> / routes            эмуляция расстояния на шлюзе
+  range <см>          виртуальная дальность радио (0 — выключить)
+  table               напечатать реестр
+"""
+import collections
+import queue
+import sys
+import threading
+import time
+
+import serial
+
+ONLINE_S, LOST_S = 1.2, 3.0          # телеметрия идёт 2 раза в секунду
+LOSS_DEGRADED = 0.2
+CMD_RETRY_S, CMD_TRIES = 0.3, 4
+ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
+OPS = {"goto": 1, "fire": 2, "resume": 3}
+
+start = time.time()
+LOG = collections.deque(maxlen=300)   # последние события — для веб-интерфейса
+
+
+def ids(text):
+    """«34>7C>78» или «78,7C» -> ['34', '7C', '78']; «-» -> []."""
+    return [] if text == "-" else text.replace(">", ",").split(",")
+
+
+def log(text):
+    line = f"{time.time() - start:7.2f}s  {text}"
+    LOG.append(line)
+    print(line, flush=True)
+
+
+class Drone:
+    def __init__(self, node):
+        self.node = node
+        self.last = 0.0
+        self.seen = []                 # (время, seq) за последние 10 с — для потерь
+        self.state = "?"
+        self.x = self.y = self.batt = self.shots = self.hops = 0
+        self.status = "ONLINE"
+        self.path = []                 # каким путём пришла последняя телеметрия
+        self.nbrs = []                 # кого дрон слышит в обе стороны
+
+    def loss(self, now):
+        self.seen = [(t, s) for t, s in self.seen if now - t < 10]
+        if len(self.seen) < 2:
+            return 0.0
+        seqs = [s for _, s in self.seen]
+        expected = max(seqs) - min(seqs) + 1
+        return 1 - len(set(seqs)) / expected
+
+    def compute_status(self, now):
+        age = now - self.last
+        if age > LOST_S:
+            return "LOST"
+        if age > ONLINE_S or self.loss(now) > LOSS_DEGRADED:
+            return "DEGRADED"
+        return "ONLINE"
+
+
+class Station:
+    def __init__(self, port):
+        self.port = port
+        self.drones = {}
+        self.next_cmd = 1
+        self.pending = {}              # cmd_id -> dict(node, line, tries, sent, first)
+        self.next_estop = 1
+        self.estop = None              # текущая рассылка ESTOP
+        self.blocked = set()           # узлы, которые шлюз «не слышит» (BLOCK)
+        self.gw_nbrs = []              # соседи шлюза
+        self.range = 0                 # виртуальная дальность радио, см (0 — выключена)
+        self.packets = collections.deque(maxlen=60)   # пройденные пути — для анимации
+        self.next_pid = 1
+
+    def packet(self, kind, node, out, back, **extra):
+        self.packets.append(dict(pid=self.next_pid, t=time.time(), kind=kind, node=node, out=out, back=back, **extra))
+        self.next_pid += 1
+
+    def send(self, line):
+        if self.port is None:          # USB шлюза сейчас отключён
+            log(f"ERR нет связи со шлюзом, не отправлено: {line}")
+            return
+        try:
+            self.port.write(line.encode("ascii") + b"\n")
+        except (serial.SerialException, OSError):
+            log(f"ERR запись в порт не удалась: {line}")
+
+    # ----- входящие строки шлюза -----
+    def on_line(self, text):
+        now = time.time()
+        parts = text.split()
+        if parts[0] == "NBR" and len(parts) == 2:
+            self.gw_nbrs = ids(parts[1])
+        elif parts[0] == "TEL" and len(parts) == 11:
+            node = parts[1]
+            seq, hops, state, x, y, batt, shots = int(parts[2]), int(parts[3]), parts[4], *map(int, parts[5:9])
+            d = self.drones.get(node)
+            if d is None:
+                d = self.drones[node] = Drone(node)
+                log(f"NEW DRONE {node}")
+            if d.seen and seq < d.seen[-1][1]:
+                d.seen = []            # дрон перезагрузился
+            d.seen.append((now, seq))
+            if state != d.state and d.state != "?":
+                log(f"DRONE {node} state {d.state} -> {state}")
+            d.last, d.state, d.x, d.y, d.batt, d.shots, d.hops = now, state, x, y, batt, shots, hops
+            d.path, d.nbrs = ids(parts[9]), ids(parts[10])
+            self.packet("telem", node, out=[], back=d.path)
+        elif parts[0] == "ACK" and len(parts) == 8:
+            back, out = ids(parts[6]), ids(parts[7])
+            if out and out[-1] != parts[1]:
+                out.append(parts[1])   # путь команды записан до дрона — дописываем сам дрон
+            self.on_ack(parts[1], int(parts[2]), parts[3], int(parts[4]), int(parts[5]), now, out, back)
+        elif parts[0] in ("OK",) and len(parts) > 1 and parts[1] in ("CMD", "ESTOP"):
+            pass                       # эхо отправки — не шумим
+        elif parts[0] == "OK" and len(parts) == 3 and parts[1] in ("BLOCK", "UNBLOCK"):
+            (self.blocked.add if parts[1] == "BLOCK" else self.blocked.discard)(parts[2])
+            log(f"GW: {text}")
+        else:
+            log(f"GW: {text}")
+
+    def on_ack(self, node, ident, result, extra, hops, now, out=(), back=()):
+        route = f"  [{'>'.join(out)} | {'>'.join(back)}]" if out else ""
+        if extra & 0x100:              # ответ на ESTOP
+            e = self.estop
+            if e and ident == e["id"] and node not in e["acked"]:
+                e["acked"][node] = now - e["first"]
+                ms = round(1000 * (now - e["first"]))
+                log(f"ESTOP ack {node} after {ms} ms, try {extra & 0xFF}, hops {hops}{route}")
+                self.packet("estop", node, out=list(out), back=list(back), what="ESTOP", result="OK", ms=ms)
+            return
+        p = self.pending.pop(ident, None)
+        if p:
+            ms = round(1000 * (now - p["first"]))
+            log(f"ACK {node} cmd {ident} {p['what']}: {result} in {ms} ms, try {p['tries']}, hops {hops}{route}")
+            self.packet("cmd", node, out=list(out), back=list(back), what=p["what"], result=result, ms=ms)
+
+    # ----- команды оператора -----
+    def command(self, text):
+        w = text.split()
+        if not w:
+            return
+        op = w[0].lower()
+        if op in ("block", "unblock", "routes"):
+            self.send(" ".join([op.upper()] + w[1:]))
+        elif op == "range" and len(w) == 2 and w[1].isdigit():
+            self.range = min(int(w[1]), 30000)
+            log(f">>> радиус связи: {self.range} см" if self.range else ">>> радиус связи: выключен")
+            self.send(f"RANGE {self.range}")
+        elif op == "table":
+            self.print_table()
+        elif op == "estop":
+            self.start_estop()
+        elif op in OPS:
+            targets = [n for n in self.drones] if len(w) > 1 and w[1] == "all" else w[1:2]
+            if not targets:
+                log("ERR нужен id дрона")
+            x, y = (int(w[2]), int(w[3])) if op == "goto" and len(w) >= 4 else (0, 0)
+            for node in targets:
+                self.start_cmd(node, op, x, y)
+        else:
+            log(f"ERR неизвестная команда: {text}")
+
+    def start_cmd(self, node, op, x, y):
+        ident = self.next_cmd
+        self.next_cmd += 1
+        line = f"CMD {node} {ident} {OPS[op]} {x} {y}"
+        now = time.time()
+        what = f"{op} {x} {y}" if op == "goto" else op
+        self.pending[ident] = dict(node=node, line=line, tries=1, sent=now, first=now, what=what)
+        log(f">>> {what} -> {node} (cmd {ident})")
+        self.send(line)
+
+    def start_estop(self):
+        now = time.time()
+        expect = sorted(self.drones)   # ждём всех известных, включая LOST: молчание — не подтверждение
+        self.estop = dict(id=self.next_estop, tries=1, sent=now, first=now, acked={}, expect=expect)
+        self.next_estop += 1
+        log(f">>> ESTOP {self.estop['id']} -> all (ждём: {', '.join(expect) or 'никого'})")
+        self.send(f"ESTOP {self.estop['id']} 0")
+
+    # ----- таймеры -----
+    def tick(self):
+        now = time.time()
+        for ident, p in list(self.pending.items()):
+            if now - p["sent"] < CMD_RETRY_S:
+                continue
+            if p["tries"] >= CMD_TRIES:
+                del self.pending[ident]
+                log(f"NO ACK {p['node']} cmd {ident} {p['what']} after {p['tries']} tries")
+                continue
+            p["tries"] += 1
+            p["sent"] = now
+            self.send(p["line"])
+        e = self.estop
+        if e and "done" not in e:
+            missing = [n for n in e["expect"] if n not in e["acked"]]
+            if not missing:
+                e["done"] = True
+                log(f"ESTOP {e['id']} confirmed by all in {1000 * max(e['acked'].values(), default=0):.0f} ms")
+            elif now - e["sent"] >= ESTOP_RETRY_S:
+                if e["tries"] >= ESTOP_TRIES:
+                    e["done"] = True
+                    log(f"ESTOP {e['id']} NOT confirmed by {', '.join(missing)} — "
+                        f"они уйдут в FAILSAFE сами, когда потеряют маршрут")
+                else:
+                    self.send(f"ESTOP {e['id']} {e['tries']}")
+                    e["tries"] += 1
+                    e["sent"] = now
+        for d in self.drones.values():
+            s = d.compute_status(now)
+            if s != d.status:
+                log(f"DRONE {d.node} {d.status} -> {s}")
+                d.status = s
+
+    def print_table(self):
+        now = time.time()
+        log("ID  STATUS    STATE     X     Y     BATT  SHOTS HOPS AGE   LOSS")
+        for node, d in sorted(self.drones.items()):
+            log(f"{node:3} {d.status:9} {d.state:8} {d.x:5} {d.y:5} {d.batt:6} {d.shots:5} {d.hops:4} "
+                f"{now - d.last:4.1f}s {100 * d.loss(now):4.0f}%")
+
+
+def main():
+    port_name, seconds = sys.argv[1], float(sys.argv[2])
+    plan = sorted((float(t), cmd) for t, cmd in (a.split(":", 1) for a in sys.argv[3:]))
+    lines = queue.Queue()
+    with serial.Serial(port_name, 115200, timeout=0.05) as p:
+        p.dtr = False
+        p.rts = False
+        st = Station(p)
+
+        def reader():
+            buf = b""
+            while True:
+                try:
+                    buf += p.read(p.in_waiting or 1)   # не ждём таймаут — иначе задержки завышены
+                except (serial.SerialException, OSError, TypeError):
+                    return                              # порт закрыт при выходе
+                while b"\n" in buf:
+                    raw, buf = buf.split(b"\n", 1)
+                    text = raw.decode("ascii", "replace").strip()
+                    if text and text.isprintable():
+                        lines.put(("gw", text))
+
+        threading.Thread(target=reader, daemon=True).start()
+        if seconds == 0:
+            def keyboard():
+                for raw in sys.stdin:
+                    lines.put(("op", raw.strip()))
+            threading.Thread(target=keyboard, daemon=True).start()
+
+        gw_ok = False
+        last_gw_try = last_table = 0.0
+        try:
+            while seconds == 0 or time.time() - start < seconds:
+                now = time.time()
+                if not gw_ok and now - last_gw_try > 1:
+                    last_gw_try = now
+                    st.send("GW")
+                elapsed = now - start
+                while gw_ok and plan and plan[0][0] <= elapsed:
+                    st.command(plan.pop(0)[1])
+                try:
+                    src, text = lines.get(timeout=0.02)
+                    if src == "op":
+                        st.command(text)
+                    elif text.startswith("OK GW"):
+                        if not gw_ok:
+                            log(f"GATEWAY READY: {text}")
+                        gw_ok = True
+                    else:
+                        st.on_line(text)
+                except queue.Empty:
+                    pass
+                st.tick()
+                if seconds and now - last_table >= 5:
+                    last_table = now
+                    st.print_table()
+        except KeyboardInterrupt:
+            pass
+        st.print_table()
+
+
+if __name__ == "__main__":
+    main()
