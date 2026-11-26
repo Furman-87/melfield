@@ -9,6 +9,10 @@
   resume <id|all>     выйти из ESTOP/FAILSAFE   estop           остановить всех
   block <id> / unblock <id> / routes            эмуляция расстояния на шлюзе
   range <см>          виртуальная дальность радио (0 — выключить)
+  Разведчик (настоящий дрон):
+  takeoff <id> [см]   взлёт на высоту (по умолчанию 100 см)
+  hover <id>          висеть          land <id>    сесть (у земли — дизарм)
+  nudge <id> <forward|back|left|right|yawl|yawr> [мс] [сила]   короткий наклон/поворот
   table               напечатать реестр
 """
 import collections
@@ -23,10 +27,25 @@ ONLINE_S, LOST_S = 1.2, 3.0          # телеметрия идёт 2 раза 
 LOSS_DEGRADED = 0.2
 CMD_RETRY_S, CMD_TRIES = 0.3, 4
 ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
-OPS = {"goto": 1, "fire": 2, "resume": 3}
+OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7}
+AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF"]
+# направление наклона -> (roll, pitch, yaw) в долях силы
+NUDGE_DIRS = {"forward": (0, 1, 0), "back": (0, -1, 0), "left": (-1, 0, 0), "right": (1, 0, 0),
+              "yawl": (0, 0, -1), "yawr": (0, 0, 1)}
 
 start = time.time()
 LOG = collections.deque(maxlen=300)   # последние события — для веб-интерфейса
+
+
+# Причины «армиться нельзя» в Betaflight 4.3 (номер бита -> имя, как в CLI status).
+ARMING_DISABLE = ["NOGYRO", "FAILSAFE", "RXLOSS", "BADRX", "BOXFAILSAFE", "RUNAWAY", "CRASH", "THROTTLE",
+                  "ANGLE", "BOOTGRACE", "NOPREARM", "LOAD", "CALIB", "CLI", "CMS", "BST", "MSP", "PARALYZE",
+                  "GPS", "RESCUE SW", "RPMFILTER", "REBOOT_REQD", "DSHOT_BBANG", "NO_ACC_CAL", "MOTOR_PROTO",
+                  "ARMSWITCH"]
+
+
+def arming_reasons(mask):
+    return [name for bit, name in enumerate(ARMING_DISABLE) if mask >> bit & 1]
 
 
 def ids(text):
@@ -50,6 +69,8 @@ class Drone:
         self.status = "ONLINE"
         self.path = []                 # каким путём пришла последняя телеметрия
         self.nbrs = []                 # кого дрон слышит в обе стороны
+        self.scout = False             # настоящий дрон (телеметрия из Betaflight)
+        self.fc = {}
 
     def loss(self, now):
         self.seen = [(t, s) for t, s in self.seen if now - t < 10]
@@ -99,7 +120,36 @@ class Station:
     def on_line(self, text):
         now = time.time()
         parts = text.split()
-        if parts[0] == "NBR" and len(parts) == 2:
+        if parts[0] == "FC" and len(parts) == 17:
+            node, seq, hops, state = parts[1], int(parts[2]), int(parts[3]), parts[4]
+            roll, pitch, yaw, mv, flags, rssi = map(int, parts[5:11])
+            d = self.drones.get(node)
+            if d is None:
+                d = self.drones[node] = Drone(node)
+                log(f"NEW SCOUT {node} (настоящий дрон)")
+            if d.seen and seq < d.seen[-1][1]:
+                d.seen = []
+            d.seen.append((now, seq))
+            alt, vario, phase = int(parts[12]), int(parts[13]), int(parts[14])
+            fc = dict(armed=bool(flags & 1), link=bool(flags & 2), override=bool(flags & 4),
+                      roll=roll / 10, pitch=pitch / 10, yaw=yaw, vbat=mv / 1000, rssi=rssi,
+                      disable=arming_reasons(int(parts[11], 16)), alt=alt, vario=vario,
+                      phase=AP_PHASES[phase] if phase < len(AP_PHASES) else "?")
+            old = d.fc
+            if old and old["armed"] != fc["armed"]:
+                log(f"SCOUT {node} {'ARMED' if fc['armed'] else 'DISARMED'}")
+            if old and old.get("phase") != fc["phase"]:
+                log(f"SCOUT {node} фаза {old.get('phase')} -> {fc['phase']} (высота {alt} см)")
+            if old and old.get("override") != fc["override"]:
+                log(f"SCOUT {node} тумблер «управление Маком»: {'ВКЛ' if fc['override'] else 'ВЫКЛ'}")
+            if old and old["link"] != fc["link"]:
+                log(f"SCOUT {node} связь с полётным контроллером: {'есть' if fc['link'] else 'НЕТ'}")
+            if state != d.state and d.state != "?":
+                log(f"DRONE {node} state {d.state} -> {state}")
+            d.scout, d.fc, d.last, d.state, d.hops, d.x, d.y, d.batt = True, fc, now, state, hops, 0, 0, mv
+            d.path, d.nbrs = ids(parts[15]), ids(parts[16])
+            self.packet("telem", node, out=[], back=d.path)
+        elif parts[0] == "NBR" and len(parts) == 2:
             self.gw_nbrs = ids(parts[1])
         elif parts[0] == "TEL" and len(parts) == 11:
             node = parts[1]
@@ -161,6 +211,13 @@ class Station:
             self.print_table()
         elif op == "estop":
             self.start_estop()
+        elif op == "takeoff" and len(w) >= 2:
+            self.start_cmd(w[1], op, int(w[2]) if len(w) > 2 else 100, 0)
+        elif op == "nudge" and len(w) >= 3 and w[2] in NUDGE_DIRS:
+            ms = int(w[3]) if len(w) > 3 else 500
+            force = int(w[4]) if len(w) > 4 else 80
+            r, pt, yw = NUDGE_DIRS[w[2]]
+            self.start_cmd(w[1], op, r * force, pt * force, ms, yw * force * 2, what=f"nudge {w[2]} {ms}мс")
         elif op in OPS:
             targets = [n for n in self.drones] if len(w) > 1 and w[1] == "all" else w[1:2]
             if not targets:
@@ -171,12 +228,12 @@ class Station:
         else:
             log(f"ERR неизвестная команда: {text}")
 
-    def start_cmd(self, node, op, x, y):
+    def start_cmd(self, node, op, x, y, dur=0, yaw=0, what=None):
         ident = self.next_cmd
         self.next_cmd += 1
-        line = f"CMD {node} {ident} {OPS[op]} {x} {y}"
+        line = f"CMD {node} {ident} {OPS[op]} {x} {y} {dur} {yaw}"
         now = time.time()
-        what = f"{op} {x} {y}" if op == "goto" else op
+        what = what or (f"{op} {x} {y}" if op == "goto" else f"takeoff {x} см" if op == "takeoff" else op)
         self.pending[ident] = dict(node=node, line=line, tries=1, sent=now, first=now, what=what)
         log(f">>> {what} -> {node} (cmd {ident})")
         self.send(line)

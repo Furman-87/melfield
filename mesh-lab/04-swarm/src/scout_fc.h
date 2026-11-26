@@ -1,0 +1,225 @@
+// Разведчик: обмен с полётным контроллером Betaflight по MSP v1.
+// Читаем телеметрию и шлём стики (MSP_SET_RAW_RC) для режима MSP OVERRIDE.
+//
+// Провода (WROVER -> SpeedyBee F405 V3): GPIO26 (RX) <- T6, GPIO27 (TX) -> R6, GND -> G.
+// На полётном контроллере UART6 включён как MSP, 115200.
+//
+// Раз в kPollMs отправляем по очереди один запрос: STATUS_EX, ATTITUDE, ANALOG. Ответы разбираем
+// побайтно в loop() — ничего не ждём и не блокируем меш.
+#pragma once
+#include <Arduino.h>
+
+namespace fc {
+
+constexpr int kRxPin = 26;
+constexpr int kTxPin = 27;
+constexpr uint32_t kBaud = 115200;
+constexpr uint32_t kPollMs = 50;                    // каждый из трёх запросов — примерно раз в 150 мс
+constexpr uint32_t kStaleMs = 1000;                 // нет ответов дольше — считаем, что связи с ПК нет
+constexpr uint32_t kSwapMs = 3000;                  // столько молчит — пробуем поменять RX и TX местами
+
+constexpr uint8_t kMspStatusEx = 150;
+constexpr uint8_t kMspAttitude = 108;
+constexpr uint8_t kMspAnalog = 110;
+constexpr uint8_t kMspAltitude = 109;               // высота (см) и вертикальная скорость (см/с) по барометру
+constexpr uint8_t kMspRc = 105;                     // итоговые каналы (после override) — видно тумблеры пилота
+constexpr uint8_t kMspSetRawRc = 200;               // стики от нас; Betaflight берёт их только в режиме MSP OVERRIDE
+constexpr uint32_t kRcOutMs = 20;                   // 50 Гц; без кадров 300 мс Betaflight сам вернёт каналы пульту
+constexpr uint8_t kMspSetArmingDisabled = 99;      // 1 — запретить арм и дизармить, если заармлен; 0 — снять запрет
+constexpr uint32_t kBlockRepeatMs = 500;
+
+struct Telemetry {
+    bool armed = false;
+    uint32_t arming_disable = 0;                    // биты причин, почему армиться нельзя
+    int16_t roll = 0, pitch = 0;                    // 0,1°
+    int16_t yaw = 0;                                // °
+    uint16_t vbat_mv = 0;
+    uint16_t rssi = 0;                              // 0..1023
+    int32_t alt_cm = 0;                             // высота по барометру от точки арма
+    int16_t vario_cms = 0;
+    uint16_t rc[8] = {};                            // каналы: roll, pitch, yaw, throttle, aux1..aux4
+    uint32_t alt_ms = 0;                            // когда пришла последняя высота
+    uint32_t last_ms = 0;                           // когда пришёл последний правильный ответ
+    uint32_t answers = 0, errors = 0;
+};
+
+Telemetry tm;
+
+namespace detail {
+enum Step : uint8_t { kHeader1, kHeader2, kDir, kSize, kCmd, kPayload, kCrc };
+Step step = kHeader1;
+uint8_t size = 0, cmd = 0, crc = 0, got = 0;
+uint8_t buf[64];
+const uint8_t kOrder[] = {kMspStatusEx, kMspAltitude, kMspRc, kMspAttitude, kMspAltitude, kMspAnalog};
+uint8_t next = 0;
+uint32_t last_poll = 0;
+bool swapped = false;                               // провода RX/TX перепутаны — работаем на обменённых пинах
+uint32_t last_swap = 0;
+
+void open() {
+    Serial2.end();
+    Serial2.begin(kBaud, SERIAL_8N1, swapped ? kTxPin : kRxPin, swapped ? kRxPin : kTxPin);
+}
+
+uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
+uint32_t u32(const uint8_t* p) { return u16(p) | static_cast<uint32_t>(u16(p + 2)) << 16; }
+
+void request(uint8_t c) {
+    const uint8_t frame[] = {'$', 'M', '<', 0, c, c};   // размер 0, crc = 0 ^ c
+    Serial2.write(frame, sizeof(frame));
+}
+
+void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
+    switch (c) {
+    case kMspStatusEx: {
+        // cycleTime u16, i2cErr u16, sensors u16, flightModeFlags u32, pidProfile u8, sysLoad u16,
+        // profileCount u8, rateProfile u8, extraFlagBytes u8, [extra], disableCount u8, disableFlags u32
+        if (n < 16) return;
+        tm.armed = (u32(p + 6) & 1) != 0;           // бит 0 — режим ARM (он всегда первый в списке режимов)
+        const uint8_t extra = p[15];
+        const uint8_t at = 16 + extra + 1;
+        if (n >= at + 4) tm.arming_disable = u32(p + at);
+        break;
+    }
+    case kMspAttitude:
+        if (n < 6) return;
+        tm.roll = static_cast<int16_t>(u16(p));
+        tm.pitch = static_cast<int16_t>(u16(p + 2));
+        tm.yaw = static_cast<int16_t>(u16(p + 4));
+        break;
+    case kMspAltitude:
+        if (n < 6) return;
+        tm.alt_cm = static_cast<int32_t>(u32(p));
+        tm.vario_cms = static_cast<int16_t>(u16(p + 4));
+        tm.alt_ms = now;
+        break;
+    case kMspRc:
+        for (uint8_t i = 0; i < 8 && 2 * i + 1 < n; ++i) tm.rc[i] = u16(p + 2 * i);
+        break;
+    case kMspAnalog:
+        // vbat u8 (0,1 В), mAh u16, rssi u16, amperage i16, voltage u16 (0,01 В, API 1.41+)
+        if (n < 9) return;
+        tm.rssi = u16(p + 3);
+        tm.vbat_mv = static_cast<uint16_t>(u16(p + 7) * 10);
+        break;
+    default:
+        return;
+    }
+    tm.last_ms = now;
+    ++tm.answers;
+}
+
+void feed(uint8_t b, uint32_t now) {
+    switch (step) {
+    case kHeader1: if (b == '$') step = kHeader2; break;
+    case kHeader2: step = b == 'M' ? kDir : kHeader1; break;
+    case kDir:
+        if (b == '>') step = kSize;
+        else { if (b == '!') ++tm.errors; step = kHeader1; }   // '!' — контроллер не знает команду
+        break;
+    case kSize:
+        size = b; crc = b; got = 0;
+        step = size <= sizeof(buf) ? kCmd : kHeader1;
+        break;
+    case kCmd: cmd = b; crc ^= b; step = size ? kPayload : kCrc; break;
+    case kPayload:
+        buf[got++] = b; crc ^= b;
+        if (got == size) step = kCrc;
+        break;
+    case kCrc:
+        if (b == crc) handle(cmd, buf, size, now); else ++tm.errors;
+        step = kHeader1;
+        break;
+    }
+}
+}  // namespace detail
+
+// Диагностика проводов: UART в покое держит свою передачу (TX) в «1». Подтягиваем наши пины к земле и
+// читаем: HIGH — провод к TX контроллера на месте; LOW — провода нет (или это вход RX контроллера).
+void probeWires() {
+    for (int pin : {kRxPin, kTxPin}) pinMode(pin, INPUT_PULLDOWN);
+    delay(5);
+    Serial.printf("FC wire probe: GPIO%d=%s GPIO%d=%s (HIGH = wire to FC TX present)\n",
+                  kRxPin, digitalRead(kRxPin) ? "HIGH" : "LOW", kTxPin, digitalRead(kTxPin) ? "HIGH" : "LOW");
+}
+
+void begin() { probeWires(); detail::open(); }
+
+bool alive(uint32_t now);
+
+// ESTOP. Запрет снимает только тот же порт (UART6), который его поставил, — Betaflight
+// ведёт его по «дескриптору» порта. Пока ESTOP активен, повторяем запрет: если контроллер
+// перезагрузился, запрет вернётся. При старте ESP ничего не шлём: снять блокировку
+// может только оператор (RESUME).
+bool block_wanted = false;
+uint8_t release_left = 0;                           // сколько раз ещё отправить «снять запрет»
+uint32_t last_block_send = 0;
+
+void sendArmingDisabled(bool disable) {
+    const uint8_t v = disable ? 1 : 0;
+    const uint8_t frame[] = {'$', 'M', '<', 1, kMspSetArmingDisabled, v,
+                             static_cast<uint8_t>(1 ^ kMspSetArmingDisabled ^ v)};
+    Serial2.write(frame, sizeof(frame));
+}
+
+void estop() {
+    block_wanted = true; release_left = 0;
+    sendArmingDisabled(true);
+    last_block_send = millis();
+    Serial.println("FC ESTOP -> MSP_SET_ARMING_DISABLED 1 (disarm)");
+}
+
+void release() {
+    block_wanted = false; release_left = 3;
+    Serial.println("FC RESUME -> MSP_SET_ARMING_DISABLED 0");
+}
+
+void poll(uint32_t now) {
+    if (now - last_block_send >= kBlockRepeatMs && (block_wanted || release_left)) {
+        last_block_send = now;
+        sendArmingDisabled(block_wanted);
+        if (!block_wanted) --release_left;
+    }
+    // Ответов ещё не было ни разу — возможно, RX и TX перепаяны наоборот: пробуем другой вариант.
+    // После первого ответа провода считаем проверенными и больше не переключаем.
+    if (!tm.answers && now - detail::last_swap >= kSwapMs) {
+        detail::last_swap = now;
+        detail::swapped = !detail::swapped;
+        detail::open();
+        Serial.printf("FC no answers -> trying RX=GPIO%d TX=GPIO%d\n",
+                      detail::swapped ? kTxPin : kRxPin, detail::swapped ? kRxPin : kTxPin);
+    }
+    while (Serial2.available()) detail::feed(static_cast<uint8_t>(Serial2.read()), now);
+    if (now - detail::last_poll >= kPollMs) {
+        detail::last_poll = now;
+        detail::request(detail::kOrder[detail::next]);
+        detail::next = (detail::next + 1) % sizeof(detail::kOrder);
+    }
+}
+
+bool alive(uint32_t now) { return tm.answers && now - tm.last_ms < kStaleMs; }
+
+// Стики для MSP OVERRIDE. Порядок — «сырые» каналы приёмника (rcmap AETR): 0 roll, 1 pitch,
+// 2 throttle, 3 yaw, дальше AUX. Маска override = 15 (первые четыре), AUX Betaflight берёт с пульта.
+struct Sticks { uint16_t roll = 1500, pitch = 1500, throttle = 1000, yaw = 1500; };
+Sticks out;
+uint32_t last_rc_out = 0;
+
+void sendRc(uint32_t now) {
+    if (now - last_rc_out < kRcOutMs) return;
+    last_rc_out = now;
+    const uint16_t ch[8] = {out.roll, out.pitch, out.throttle, out.yaw, 1500, 1500, 1500, 1500};
+    uint8_t frame[6 + sizeof(ch)] = {'$', 'M', '<', sizeof(ch), kMspSetRawRc};
+    uint8_t crc = sizeof(ch) ^ kMspSetRawRc;
+    for (size_t i = 0; i < 8; ++i) {
+        frame[5 + 2 * i] = ch[i] & 0xFF;
+        frame[6 + 2 * i] = ch[i] >> 8;
+    }
+    for (size_t i = 5; i < 5 + sizeof(ch); ++i) crc ^= frame[i];
+    frame[5 + sizeof(ch)] = crc;
+    Serial2.write(frame, sizeof(frame));
+}
+
+bool overrideSwitchOn() { return tm.rc[6] > 1700; }   // AUX3 вверху — пилот отдал управление ESP
+
+}  // namespace fc

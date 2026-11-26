@@ -33,6 +33,7 @@ button { font: inherit; border: 1px solid var(--line); background: var(--panel);
   border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 button:hover { border-color: var(--muted); }
 button:disabled { opacity: .45; cursor: not-allowed; }
+button.pressed { background: var(--accent); color: #fff; border-color: var(--accent); }
 .estop { background: var(--stop); color: var(--stop-ink); border: none; font-weight: 700; letter-spacing: .04em;
   padding: 10px 22px; font-size: 15px; border-radius: 10px; }
 .estop:hover { filter: brightness(1.08); }
@@ -65,6 +66,24 @@ svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select:
 .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .acts button { padding: 4px 10px; font-size: 13px; }
 .fire { color: var(--bad); }
+.real { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.reasons { font-size: 12px; color: var(--warn); margin: 0 0 8px; }
+.pilot { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+.pilot .state { font-size: 12px; margin-bottom: 8px; }
+.pilot .row2 { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; font-size: 12px; color: var(--muted); }
+.seg button { padding: 3px 9px; font-size: 12px; }
+.seg button.on { border-color: var(--accent); color: var(--accent); font-weight: 650; }
+.pad { display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 38px); gap: 4px; }
+.pad button { padding: 0; font-size: 17px; }
+.flight { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+.flight .big { display: grid; gap: 6px; }
+.flight .big button { min-width: 130px; font-weight: 650; }
+.go { color: var(--ok); } .land { color: var(--warn); }
+.scoutbody { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: start; margin: 8px 0; }
+.scoutbody .horizon { width: 72px; height: 72px; display: block; }
+.scoutbody .kv { margin: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kv > div { min-width: 0; }
+.kv b { overflow-wrap: anywhere; }
 .empty { color: var(--muted); padding: 12px 0; }
 #estopBox .line { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 13px; padding: 2px 0; }
 .okc { color: var(--ok); } .badc { color: var(--bad); } .warnc { color: var(--warn); }
@@ -85,7 +104,7 @@ svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select:
 @media (max-width: 860px) {
   header { padding: 12px 16px; }
   main { grid-template-columns: 1fr; padding: 12px 16px; }
-  .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kv, .scoutbody .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>
 </head>
@@ -249,6 +268,18 @@ function drawMap(drones) {
   // дроны
   for (const d of drones) {
     const [sx, sy] = nodePos[d.id];
+    if (d.scout) {                       // настоящий дрон: ромб, стрелка курса, позиция условная (нет GPS)
+      if (d.id === selected) nodes.append(el("circle", { cx: sx, cy: sy, r: 19, fill: "none", stroke: css("--accent"), "stroke-width": 2 }));
+      const yaw = ((d.fc && d.fc.yaw) || 0) * Math.PI / 180;
+      nodes.append(el("line", { x1: sx, y1: sy, x2: sx + Math.sin(yaw) * 26, y2: sy - Math.cos(yaw) * 26,
+        stroke: css("--accent"), "stroke-width": 2.5 }));
+      nodes.append(el("rect", { x: sx - 11, y: sy - 11, width: 22, height: 22, transform: `rotate(45 ${sx} ${sy})`,
+        fill: d.fc && d.fc.armed ? css("--bad") : statusColor(d), opacity: d.status === "LOST" ? 0.45 : 0.95 }));
+      nodes.append(el("text", { x: sx, y: sy + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: "#fff" }, d.id));
+      nodes.append(el("text", { x: sx, y: sy + 30, "text-anchor": "middle", "font-size": 10, fill: css("--muted") },
+        d.fc && d.fc.armed ? "ARMED" : "разведчик · без GPS"));
+      continue;
+    }
     if (d.id === selected) nodes.append(el("circle", { cx: sx, cy: sy, r: 17, fill: "none", stroke: css("--accent"), "stroke-width": 2 }));
     nodes.append(el("circle", { cx: sx, cy: sy, r: 12, fill: statusColor(d), opacity: d.status === "LOST" ? 0.45 : 0.92 }));
     nodes.append(el("text", { x: sx, y: sy + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 700, fill: "#fff" }, d.id));
@@ -322,9 +353,17 @@ $("map").addEventListener("click", (ev) => {
 
 // ----- карточки, пакеты, ESTOP, журнал -----
 function kv(label, value) { const d = document.createElement("div"); d.innerHTML = `<span></span><b></b>`; d.children[0].textContent = label; d.children[1].textContent = value; return d; }
+// Команда уходит в момент НАЖАТИЯ (pointerdown), а не по click: карточки перерисовываются
+// 4 раза в секунду, и если между нажатием и отпусканием кнопку заменили — click теряется.
+let flashUntil = {};                       // текст кнопки -> время, до которого её подсвечивать
 function btn(text, cls, fn, disabled) {
   const b = document.createElement("button"); b.textContent = text; if (cls) b.className = cls; b.disabled = !!disabled;
-  b.addEventListener("click", (e) => { e.stopPropagation(); fn(); }); return b;
+  if (flashUntil[text] > Date.now()) b.classList.add("pressed");
+  const fire = () => { flashUntil[text] = Date.now() + 350; b.classList.add("pressed"); fn(); };
+  b.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); fire(); });
+  b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fire(); } });
+  b.addEventListener("click", (e) => e.stopPropagation());
+  return b;
 }
 function routeEl(nodes, arrowCls) {
   const r = document.createElement("div"); r.className = "route";
@@ -344,13 +383,14 @@ function drawCards(drones) {
   for (const d of drones) {
     const c = document.createElement("div");
     c.className = "card" + (d.id === selected ? " sel" : "");
-    c.addEventListener("click", () => { selected = d.id; render(); });
+    c.addEventListener("pointerdown", () => { selected = d.id; render(); });
     const row = document.createElement("div"); row.className = "row";
     const id = document.createElement("span"); id.className = "id"; id.textContent = d.id;
     const s = document.createElement("span"); s.className = `badge s-${d.status}`; s.textContent = d.status;
     const st = document.createElement("span"); st.className = `badge st st-${d.state}`; st.textContent = d.state;
     row.append(id, s, st);
     if (d.blocked) { const bl = document.createElement("span"); bl.className = "badge s-DEGRADED"; bl.textContent = "BLOCKED"; row.append(bl); }
+    if (d.scout) { c.append(...scoutCard(d, row)); box.append(c); continue; }
     const grid = document.createElement("div"); grid.className = "kv";
     grid.append(kv("позиция, см", `${d.x}, ${d.y}`), kv("батарея", `${(d.batt / 1000).toFixed(2)} В`),
       kv("выстрелов", d.shots), kv("прыжков", d.hops), kv("последний пакет", `${d.age} с`), kv("потери 10 с", `${d.loss}%`),
@@ -364,6 +404,101 @@ function drawCards(drones) {
     c.append(row, grid, acts);
     box.append(c);
   }
+}
+
+// Маленький авиагоризонт: наклон линии — крен, сдвиг — тангаж.
+function horizon(roll, pitch) {
+  const s = document.createElementNS(SVGNS, "svg");
+  s.setAttribute("viewBox", "-30 -30 60 60"); s.classList.add("horizon");
+  const clip = el("clipPath", { id: "hclip" }); clip.append(el("circle", { r: 28 })); s.append(clip);
+  const g = el("g", { "clip-path": "url(#hclip)" });
+  const shift = Math.max(-28, Math.min(28, pitch * 0.6));
+  const sky = el("g", { transform: `rotate(${-roll}) translate(0 ${shift})` });
+  sky.append(el("rect", { x: -60, y: -60, width: 120, height: 60, fill: "#60a5fa" }));
+  sky.append(el("rect", { x: -60, y: 0, width: 120, height: 60, fill: "#a16207" }));
+  sky.append(el("line", { x1: -60, y1: 0, x2: 60, y2: 0, stroke: "#fff", "stroke-width": 1.5 }));
+  g.append(sky); s.append(g);
+  s.append(el("circle", { r: 28, fill: "none", stroke: css("--line"), "stroke-width": 2 }));
+  s.append(el("path", { d: "M -14 0 L -5 0 L 0 5 L 5 0 L 14 0", fill: "none", stroke: "#facc15", "stroke-width": 2.5 }));
+  return s;
+}
+
+// Настройки пульта разведчика живут вне перерисовки — карточка обновляется 4 раза в секунду.
+const ctl = { height: 100, force: 80, ms: 500 };
+function seg(label, key, values, fmt) {
+  const r = document.createElement("div"); r.className = "row2";
+  const l = document.createElement("span"); l.textContent = label; r.append(l);
+  const g = document.createElement("span"); g.className = "seg";
+  for (const v of values) {
+    const b = btn(fmt(v), ctl[key] === v ? "on" : "", () => { ctl[key] = v; render(); });
+    g.append(b);
+  }
+  r.append(g); return r;
+}
+
+function pilotPanel(d) {
+  const fc = d.fc || {};
+  const box = document.createElement("div"); box.className = "pilot";
+  const st = document.createElement("div"); st.className = "state";
+  const ready = fc.override && fc.armed && fc.link && d.status !== "LOST";
+  st.innerHTML = "<b></b> <span></span>";
+  st.children[0].textContent = fc.override ? "Управление Маком: ВКЛ" : "Управление Маком: ВЫКЛ";
+  st.children[0].className = fc.override ? "okc" : "warnc";
+  st.children[1].textContent = !fc.override ? "— пилот: тумблер AUX3 в верхнее положение"
+    : !fc.armed ? "— пилот: ARM (газ в самом низу)" : `— фаза ${fc.phase}, высота ${((fc.alt ?? 0) / 100).toFixed(2)} м`;
+  box.append(st);
+  const phase = fc.phase || "OFF";
+  const air = phase === "HOVER" || phase === "NUDGE";
+  box.append(
+    seg("высота взлёта", "height", [50, 100, 150, 200], (v) => `${v / 100} м`),
+    seg("сила наклона", "force", [50, 80, 120], (v) => ({ 50: "мягко", 80: "средне", 120: "сильно" })[v]),
+    seg("длительность", "ms", [300, 500, 1000], (v) => `${v / 1000} с`),
+  );
+  const flight = document.createElement("div"); flight.className = "flight";
+  const big = document.createElement("div"); big.className = "big";
+  big.append(
+    btn(`ВЗЛЁТ ${ctl.height / 100} м`, "go", () => send(`takeoff ${d.id} ${ctl.height}`), !ready || !(phase === "GROUND" || phase === "HOVER")),
+    btn("ВИСЕТЬ", "", () => send(`hover ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "LAND")),
+    btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF")),
+  );
+  const pad = document.createElement("div"); pad.className = "pad";
+  const nd = (dir) => () => send(`nudge ${d.id} ${dir} ${ctl.ms} ${ctl.force}`);
+  const cells = [["⟲", "yawl"], ["↑", "forward"], ["⟳", "yawr"], ["←", "left"], null, ["→", "right"], null, ["↓", "back"], null];
+  for (const c of cells) {
+    if (!c) { pad.append(document.createElement("span")); continue; }
+    const b = btn(c[0], "", nd(c[1]), !ready || !air); b.title = c[1]; pad.append(b);
+  }
+  flight.append(big, pad);
+  box.append(flight);
+  return box;
+}
+
+function scoutCard(d, row) {
+  const fc = d.fc || {};
+  const real = document.createElement("span"); real.className = "badge real"; real.textContent = "НАСТОЯЩИЙ";
+  const arm = document.createElement("span"); arm.className = "badge " + (fc.armed ? "s-LOST" : "st"); arm.textContent = fc.armed ? "ARMED" : "DISARMED";
+  row.append(real, arm);
+  if (!fc.link) { const n = document.createElement("span"); n.className = "badge s-LOST"; n.textContent = "НЕТ СВЯЗИ С ПК"; row.append(n); }
+  const wrap = document.createElement("div"); wrap.className = "scoutbody";
+  wrap.append(horizon(fc.roll || 0, fc.pitch || 0));
+  const grid = document.createElement("div"); grid.className = "kv";
+  grid.append(kv("крен", `${(fc.roll ?? 0).toFixed(1)}°`), kv("тангаж", `${(fc.pitch ?? 0).toFixed(1)}°`),
+    kv("курс", `${fc.yaw ?? 0}°`), kv("батарея", fc.vbat > 1 ? `${fc.vbat.toFixed(2)} В` : "нет"),
+    kv("высота (баро)", `${((fc.alt ?? 0) / 100).toFixed(2)} м`), kv("верт. скорость", `${((fc.vario ?? 0) / 100).toFixed(2)} м/с`),
+    kv("RSSI пульта", `${fc.rssi ?? 0}%`), kv("прыжков", d.hops), kv("последний пакет", `${d.age} с`), kv("потери 10 с", `${d.loss}%`),
+    kv("путь телеметрии", (d.path || []).join(" → ") || "—"), kv("слышит", (d.nbrs || []).join(", ") || "никого"));
+  wrap.append(grid);
+  const reasons = document.createElement("div"); reasons.className = "reasons";
+  const blocked = (fc.disable || []).includes("MSP");
+  reasons.textContent = blocked ? "ESTOP принят полётным контроллером: арм заблокирован (MSP). Снять — RESUME."
+    : fc.disable && fc.disable.length ? `Армиться нельзя: ${fc.disable.join(", ")}` : "Готов к арму";
+  if (blocked) reasons.className = "reasons badc";
+  const acts = document.createElement("div"); acts.className = "acts";
+  acts.append(
+    btn("RESUME", "", () => send(`resume ${d.id}`), !(d.state === "ESTOP" || d.state === "FAILSAFE")),
+    btn(d.blocked ? "UNBLOCK" : "BLOCK", "", () => send(`${d.blocked ? "unblock" : "block"} ${d.id}`)),
+  );
+  return [row, wrap, reasons, acts, pilotPanel(d)];
 }
 
 function drawPackets(packets) {

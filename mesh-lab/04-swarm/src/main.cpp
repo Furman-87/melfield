@@ -21,6 +21,15 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 
+#ifndef SCOUT
+#define SCOUT 0                                     // 1 — настоящий дрон-разведчик: телеметрия из Betaflight по MSP
+#endif
+#if SCOUT
+#include <esp_task_wdt.h>
+#include "scout_fc.h"
+#include "autopilot.h"
+#endif
+
 #ifndef LED_PIN
 #define LED_PIN 2
 #endif
@@ -46,8 +55,8 @@ constexpr float kSpeedCmS = 100.0f;
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 enum : uint8_t { kHello = 1, kData = 2 };
-enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4 };
-enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3 };
+enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5 };
+enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7 };
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -70,6 +79,8 @@ struct __attribute__((packed)) Data {
     uint8_t path_len, path[kMaxPath];               // кто передавал этот пакет, по порядку (начиная с src)
     uint8_t cpath_len, cpath[kMaxPath];             // ACK: каким путём пришла команда / ESTOP
     uint8_t nbr_n, nbr[kMaxNbr];                    // TELEM: кого дрон слышит в обе стороны
+    int16_t alt_cm, vario_cms;                      // FC-телеметрия: высота и вертикальная скорость по барометру
+    uint8_t ap_phase;                               // FC-телеметрия: фаза автопилота
 };
 
 constexpr size_t kMaxFrame = sizeof(Hello) > sizeof(Data) ? sizeof(Hello) : sizeof(Data);
@@ -278,16 +289,30 @@ void sendAck(uint16_t id, uint8_t result, uint16_t attempt, const Data& cause) {
 uint8_t execute(const Data& d) {
     switch (d.op) {
     case kGoto:
+        if (SCOUT) return kRejected;                // у разведчика нет позиции (нет GPS) — «лети в точку» невозможно
         if (state == kEstopped || state == kFailsafe || state == kNoGw) return kRejected;
         target_x = d.x; target_y = d.y;
         setState(kMoving);
         return kOk;
     case kFire:
-        if (state != kHold) return kRejected;      // стреляем только зависнув в точке
+        if (SCOUT || state != kHold) return kRejected;      // стреляем только зависнув в точке
         ++shots;
         Serial.printf("FIRE shot=%u at %d,%d\n", shots, static_cast<int>(pos_x), static_cast<int>(pos_y));
         return kOk;
+#if SCOUT
+    case kTakeoff: return ap::takeoff(d.x, millis()) ? kOk : kRejected;
+    case kHoverCmd: return ap::hover(millis()) ? kOk : kRejected;
+    case kLandCmd: return ap::land(millis()) ? kOk : kRejected;
+    case kNudge: {
+        int16_t yaw; memcpy(&yaw, d.cpath, 2);      // рысканье передаём в cpath (в CMD он не используется)
+        return ap::nudge(d.x, d.y, yaw, d.batt_mv, millis()) ? kOk : kRejected;
+    }
+#endif
     case kResume:
+#if SCOUT
+        fc::release();                              // разведчик: снимаем запрет арма всегда (он мог остаться после перезагрузки ESP)
+        if (state != kEstopped && state != kFailsafe) return kOk;
+#endif
         if (state != kEstopped && state != kFailsafe) return kRejected;
         setState(kHold);
         target_x = pos_x; target_y = pos_y;
@@ -314,9 +339,14 @@ void droneData(const Data& d) {
 void droneTick(uint32_t now, uint32_t dt_ms) {
     if (!gw) return;
     if (findRoute(table, gw)) last_gw_route_ms = now;
-    if (state == kNoGw) { setState(kIdle); pos_x = target_x = (me % 16) * 20; pos_y = target_y = 0; }
+    if (state == kNoGw) {
+        setState(SCOUT ? kHold : kIdle);
+        pos_x = target_x = SCOUT ? 0 : (me % 16) * 20;   // разведчик без GPS: условная точка (0, 0)
+        pos_y = target_y = 0;
+    }
     if (state != kFailsafe && now - last_gw_route_ms > kLinkLostMs) {
-        Serial.println("LINK LOST -> FAILSAFE (laser locked, landing)");
+        Serial.println(SCOUT ? "LINK LOST -> FAILSAFE (flag only: pilot keeps control, no disarm)"
+                             : "LINK LOST -> FAILSAFE (laser locked, landing)");
         setState(kFailsafe);
     }
     const float dt = dt_ms / 1000.0f;
@@ -331,8 +361,33 @@ void droneTick(uint32_t now, uint32_t dt_ms) {
     }
 }
 
+#if SCOUT
+// Телеметрия настоящего дрона. Поля Data переиспользованы (cpath в телеметрии не нужен):
+// x,y — roll,pitch (0,1°); extra — yaw (°); batt_mv — батарея; op — состояние узла;
+// cpath[0] — флаги (бит0 armed, бит1 есть связь с ПК), cpath[1] — RSSI 0..100, cpath[2..5] — arming disable.
+void sendFcTelem(uint32_t now) {
+    Data t = makeData(kFcTel, gw);
+    t.id = ++telem_seq; t.op = state;
+    t.x = fc::tm.roll; t.y = fc::tm.pitch; t.extra = static_cast<uint16_t>(fc::tm.yaw);
+    t.batt_mv = fc::tm.vbat_mv;
+    t.cpath[0] = (fc::tm.armed ? 1 : 0) | (fc::alive(now) ? 2 : 0) | (fc::overrideSwitchOn() ? 4 : 0);
+    t.alt_cm = static_cast<int16_t>(constrain(fc::tm.alt_cm, -32000L, 32000L));
+    t.vario_cms = fc::tm.vario_cms;
+    t.ap_phase = ap::phase;
+    t.cpath[1] = static_cast<uint8_t>(fc::tm.rssi > 1023 ? 100 : fc::tm.rssi * 100 / 1023);
+    memcpy(&t.cpath[2], &fc::tm.arming_disable, 4);
+    for (const auto& n : neighbors)
+        if (symmetric(n, now) && t.nbr_n < kMaxNbr) t.nbr[t.nbr_n++] = n.id;
+    forward(t);
+}
+#endif
+
 void sendTelem() {
     if (!gw) return;
+#if SCOUT
+    sendFcTelem(millis());
+    return;
+#endif
     Data t = makeData(kTelem, gw);
     t.id = ++telem_seq; t.op = state;
     t.x = static_cast<int16_t>(pos_x); t.y = static_cast<int16_t>(pos_y);
@@ -358,6 +413,14 @@ void gatewayData(Data d) {
                       d.x, d.y, d.batt_mv, d.extra);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
         printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ','); Serial.println();
+    } else if (d.kind == kFcTel) {
+        uint32_t adf; memcpy(&adf, &d.cpath[2], 4);
+        Serial.printf("FC %02X %u %u %s %d %d %d %u %u %u %lX %d %d %u ", d.src, d.id, d.hops,
+                      d.op <= kFailsafe ? kStateName[d.op] : "?", d.x, d.y, static_cast<int16_t>(d.extra),
+                      d.batt_mv, d.cpath[0], d.cpath[1], static_cast<unsigned long>(adf),
+                      d.alt_cm, d.vario_cms, d.ap_phase);
+        printIds(d.path, d.path_len, '>'); Serial.print(' ');
+        printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ','); Serial.println();
     } else if (d.kind == kAck) {
         Serial.printf("ACK %02X %u %s %u %u ", d.src, d.id, d.op == kOk ? "OK" : "REJECTED", d.extra, d.hops);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
@@ -381,6 +444,9 @@ void handleFlood(Data d) {
     if (d.ttl > 0) { --d.ttl; ++d.hops; sendRaw(&d, sizeof(d)); }                  // передаём дальше один раз
     if (is_gw || d.src != gw) return;
     if (state != kEstopped) { Serial.printf("ESTOP %u received (hops=%u)\n", d.id, d.hops); setState(kEstopped); }
+#if SCOUT
+    if (!fc::block_wanted) fc::estop();             // настоящий дрон: дизарм через Betaflight
+#endif
     sendAck(d.id, kOk, static_cast<uint16_t>(0x100 | d.op), d);                    // 0x100 — признак ответа на ESTOP
 }
 
@@ -404,9 +470,14 @@ void handleCommand(const String& line, uint32_t now) {
         if (!is_gw) { is_gw = true; gw = me; state = kNoGw; range_ver = static_cast<uint8_t>(esp_random()); }
         Serial.printf("OK GW %02X\n", me);
     } else if (sscanf(line.c_str(), "CMD %x %u %u %d %d", &dst, &id, &op, &x, &y) == 5 && is_gw) {
+        int dur = 0, yaw = 0;                       // необязательные: длительность (мс) и рысканье для NUDGE
+        sscanf(line.c_str(), "CMD %*x %*u %*u %*d %*d %d %d", &dur, &yaw);
         Data c = makeData(kCmd, static_cast<uint8_t>(dst));
         c.id = static_cast<uint16_t>(id); c.op = static_cast<uint8_t>(op);
         c.x = static_cast<int16_t>(x); c.y = static_cast<int16_t>(y);
+        c.batt_mv = static_cast<uint16_t>(constrain(dur, 0, 60000));
+        const int16_t yaw16 = static_cast<int16_t>(constrain(yaw, -500, 500));
+        memcpy(c.cpath, &yaw16, 2);
         Serial.printf(forward(c) ? "OK CMD %02X %u\n" : "ERR NO ROUTE %02X %u\n", dst, id);
     } else if (sscanf(line.c_str(), "ESTOP %u %u", &id, &attempt) == 2 && is_gw) {
         Data e = makeData(kEstop, kAll);
@@ -461,7 +532,14 @@ void setup() {
     uint8_t mac[6];
     WiFi.macAddress(mac);
     me = mac[5];
-    Serial.printf("READY MESH-LAB-04 NODE %02X CH %u\n", me, kChannel);
+    Serial.printf("READY MESH-LAB-04 NODE %02X CH %u%s\n", me, kChannel, SCOUT ? " SCOUT" : "");
+#if SCOUT
+    fc::begin();
+    // Сторожевой таймер: если loop() завис дольше 2 с — перезагрузка. После старта ESP сразу шлёт
+    // нейтральные стики, а Betaflight 2026.6 и без нас вернёт каналы пульту через 300 мс тишины.
+    esp_task_wdt_init(2, true);
+    esp_task_wdt_add(nullptr);
+#endif
 }
 
 void loop() {
@@ -488,6 +566,28 @@ void loop() {
     if (now - last_check >= 100) { last_check = now; recompute(now); }
     if (now - last_hello >= kHelloPeriodMs) { last_hello = now; sendHello(now); }
     if (!is_gw && now - last_tick >= 20) { droneTick(now, now - last_tick); last_tick = now; }
+#if SCOUT
+    esp_task_wdt_reset();
+    fc::poll(now);
+    static uint32_t last_ap = 0;
+    if (now - last_ap >= 20) {
+        last_ap = now;
+        ap::tick(now, gw && findRoute(table, gw));
+    }
+    fc::sendRc(now);
+    static uint8_t last_phase = 255;
+    if (ap::phase != last_phase) { last_phase = ap::phase; sendTelem(); }   // смену фазы сообщаем сразу
+    static uint32_t last_fc_log = 0;
+    if (now - last_fc_log >= 2000) {                // локальный лог по USB — для проверки на столе
+        last_fc_log = now;
+        Serial.printf("FC %s answers=%u errors=%u armed=%d roll=%.1f pitch=%.1f yaw=%d vbat=%.2fV rssi=%u "
+                      "disable=0x%lX alt=%ldcm vario=%d aux3=%u phase=%s\n",
+                      fc::alive(now) ? "OK" : "NO-LINK", fc::tm.answers, fc::tm.errors, fc::tm.armed,
+                      fc::tm.roll / 10.0, fc::tm.pitch / 10.0, fc::tm.yaw, fc::tm.vbat_mv / 1000.0, fc::tm.rssi,
+                      static_cast<unsigned long>(fc::tm.arming_disable), static_cast<long>(fc::tm.alt_cm),
+                      fc::tm.vario_cms, fc::tm.rc[6], ap::kPhaseName[ap::phase]);
+    }
+#endif
     if (!is_gw && now - last_telem >= kTelemPeriodMs) { last_telem = now; sendTelem(); }
     if (is_gw && now - last_nbr >= kNbrReportMs) { last_nbr = now; gatewayNeighbors(now); }
     if (led_on && now - led_on > 20) { led(false); led_on = 0; }

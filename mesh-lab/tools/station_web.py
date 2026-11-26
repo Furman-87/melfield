@@ -33,7 +33,7 @@ def snapshot(st):
     for node, d in sorted(st.drones.items()):
         drones.append(dict(id=node, status=d.compute_status(now), state=d.state, x=d.x, y=d.y, batt=d.batt,
                            shots=d.shots, hops=d.hops, age=round(now - d.last, 1), loss=round(100 * d.loss(now)),
-                           blocked=node in st.blocked, path=d.path, nbrs=d.nbrs))
+                           blocked=node in st.blocked, path=d.path, nbrs=d.nbrs, scout=d.scout, fc=d.fc))
     e = st.estop
     estop = None
     if e:
