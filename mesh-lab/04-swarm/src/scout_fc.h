@@ -4,7 +4,7 @@
 // Провода (WROVER -> SpeedyBee F405 V3): GPIO26 (RX) <- T6, GPIO27 (TX) -> R6, GND -> G.
 // На полётном контроллере UART6 включён как MSP, 115200.
 //
-// Раз в kPollMs отправляем по очереди один запрос: STATUS_EX, ATTITUDE, ANALOG. Ответы разбираем
+// Раз в kPollMs отправляем по очереди один запрос из kOrder (статус, высота, каналы, моторы, углы, батарея). Ответы разбираем
 // побайтно в loop() — ничего не ждём и не блокируем меш.
 #pragma once
 #include <Arduino.h>
@@ -22,6 +22,7 @@ constexpr uint8_t kMspStatusEx = 150;
 constexpr uint8_t kMspAttitude = 108;
 constexpr uint8_t kMspAnalog = 110;
 constexpr uint8_t kMspAltitude = 109;               // высота (см) и вертикальная скорость (см/с) по барометру
+constexpr uint8_t kMspMotor = 104;                 // выход на моторы, 1000..2000 — по нему узнаём реальный газ зависания
 constexpr uint8_t kMspRc = 105;                     // итоговые каналы (после override) — видно тумблеры пилота
 constexpr uint8_t kMspSetRawRc = 200;               // стики от нас; Betaflight берёт их только в режиме MSP OVERRIDE
 constexpr uint32_t kRcOutMs = 20;                   // 50 Гц; без кадров 300 мс Betaflight сам вернёт каналы пульту
@@ -37,7 +38,8 @@ struct Telemetry {
     uint16_t rssi = 0;                              // 0..1023
     int32_t alt_cm = 0;                             // высота по барометру от точки арма
     int16_t vario_cms = 0;
-    uint16_t rc[8] = {};                            // каналы: roll, pitch, yaw, throttle, aux1..aux4
+    uint16_t rc[8] = {};
+    uint16_t motor_avg = 0;                         // среднее по моторам, 1000..2000 (0 — моторы стоят/нет данных)                            // каналы: roll, pitch, yaw, throttle, aux1..aux4
     uint32_t alt_ms = 0;                            // когда пришла последняя высота
     uint32_t last_ms = 0;                           // когда пришёл последний правильный ответ
     uint32_t answers = 0, errors = 0;
@@ -50,7 +52,7 @@ enum Step : uint8_t { kHeader1, kHeader2, kDir, kSize, kCmd, kPayload, kCrc };
 Step step = kHeader1;
 uint8_t size = 0, cmd = 0, crc = 0, got = 0;
 uint8_t buf[64];
-const uint8_t kOrder[] = {kMspStatusEx, kMspAltitude, kMspRc, kMspAttitude, kMspAltitude, kMspAnalog};
+const uint8_t kOrder[] = {kMspStatusEx, kMspAltitude, kMspRc, kMspMotor, kMspAttitude, kMspAltitude, kMspAnalog, kMspMotor};
 uint8_t next = 0;
 uint32_t last_poll = 0;
 bool swapped = false;                               // провода RX/TX перепутаны — работаем на обменённых пинах
@@ -96,6 +98,15 @@ void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
     case kMspRc:
         for (uint8_t i = 0; i < 8 && 2 * i + 1 < n; ++i) tm.rc[i] = u16(p + 2 * i);
         break;
+    case kMspMotor: {
+        uint32_t sum = 0; uint8_t k = 0;
+        for (uint8_t i = 0; i < 8 && 2 * i + 1 < n; ++i) {
+            const uint16_t m = u16(p + 2 * i);
+            if (m) { sum += m; ++k; }                // 0 — мотора нет
+        }
+        tm.motor_avg = k ? static_cast<uint16_t>(sum / k) : 0;
+        break;
+    }
     case kMspAnalog:
         // vbat u8 (0,1 В), mAh u16, rssi u16, amperage i16, voltage u16 (0,01 В, API 1.41+)
         if (n < 9) return;

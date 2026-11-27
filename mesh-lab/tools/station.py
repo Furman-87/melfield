@@ -44,6 +44,18 @@ ARMING_DISABLE = ["NOGYRO", "FAILSAFE", "RXLOSS", "BADRX", "BOXFAILSAFE", "RUNAW
                   "ARMSWITCH"]
 
 
+DSHOT_IDLE = 0.055   # dshot_idle_value 550 по умолчанию; моторы на нулевом газе крутятся на 5,5 %
+
+
+def hover_throttle(motor):
+    """Средний выход на моторы (1000..2000) → газ, который надо вписать в ap_hover_throttle.
+    Betaflight кладёт газ поверх холостых оборотов: motor = idle + throttle·(1 − idle)."""
+    if not motor:
+        return 0
+    thr = ((motor - 1000) / 1000 - DSHOT_IDLE) / (1 - DSHOT_IDLE)
+    return round(1000 + 1000 * max(0.0, thr))
+
+
 def arming_reasons(mask):
     return [name for bit, name in enumerate(ARMING_DISABLE) if mask >> bit & 1]
 
@@ -120,7 +132,7 @@ class Station:
     def on_line(self, text):
         now = time.time()
         parts = text.split()
-        if parts[0] == "FC" and len(parts) == 17:
+        if parts[0] == "FC" and len(parts) in (17, 19):
             node, seq, hops, state = parts[1], int(parts[2]), int(parts[3]), parts[4]
             roll, pitch, yaw, mv, flags, rssi = map(int, parts[5:11])
             d = self.drones.get(node)
@@ -135,11 +147,16 @@ class Station:
                       roll=roll / 10, pitch=pitch / 10, yaw=yaw, vbat=mv / 1000, rssi=rssi,
                       disable=arming_reasons(int(parts[11], 16)), alt=alt, vario=vario,
                       phase=AP_PHASES[phase] if phase < len(AP_PHASES) else "?")
+            # моторы (1000..2000) сейчас и в среднем за ровное висение; из второго — оценка ap_hover_throttle
+            motors, hover = (int(parts[17]), int(parts[18])) if len(parts) == 19 else (0, 0)
+            fc.update(motors=motors, hover_motor=hover, hover_thr=hover_throttle(hover))
             old = d.fc
             if old and old["armed"] != fc["armed"]:
                 log(f"SCOUT {node} {'ARMED' if fc['armed'] else 'DISARMED'}")
             if old and old.get("phase") != fc["phase"]:
                 log(f"SCOUT {node} фаза {old.get('phase')} -> {fc['phase']} (высота {alt} см)")
+            if old and old.get("phase") == "HOVER" and fc["phase"] != "HOVER" and hover:
+                log(f"SCOUT {node} газ зависания: моторы {hover} → ap_hover_throttle ≈ {fc['hover_thr']}")
             if old and old.get("override") != fc["override"]:
                 log(f"SCOUT {node} тумблер «управление Маком»: {'ВКЛ' if fc['override'] else 'ВЫКЛ'}")
             if old and old["link"] != fc["link"]:

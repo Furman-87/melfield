@@ -7,7 +7,7 @@
 //
 // Всё, что касается безопасности, решается здесь, на борту, а не на Маке:
 //  - пилот выключил тумблер AUX3 → фаза ЗЕМЛЯ (стики пульта снова главные; газ у пилота в нуле);
-//  - пропал меш → 3 с висим, потом садимся;
+//  - пропал меш дольше 1 с → висим; дольше 3 с → садимся;
 //  - ESTOP → дизарм (scout_fc.h);
 //  - пределы: высота ≤ 2,5 м, наклон ≤ ±120 из ±500, наклон ≤ 1 с.
 #pragma once
@@ -27,11 +27,19 @@ constexpr int32_t kMaxAltCm = 250;
 constexpr int16_t kMaxTilt = 120;                   // в ANGLE ≈ 13°
 constexpr int16_t kMaxYaw = 200;
 constexpr uint16_t kMaxNudgeMs = 1000;
-constexpr uint32_t kLinkLossHoverMs = 3000;         // столько висим без меша, потом садимся
+constexpr uint32_t kMeshGraceMs = 1000;             // обрыв меша короче — не считаем потерей связи
+constexpr uint32_t kLinkLossHoverMs = 3000;         // столько без меша (от начала обрыва) — и садимся
 constexpr int32_t kLandedAltCm = 30;                // «у земли»
 constexpr int16_t kLandedVarioCms = 15;             // «высота не меняется»
 constexpr uint32_t kLandedHoldMs = 1500;
 constexpr uint32_t kLandTimeoutMs = 20000;          // садимся дольше — всё равно дизарм
+
+// Газ зависания, измеренный в полёте: среднее по моторам, пока висим ровно (|vario| < 20 см/с,
+// в фазе HOVER дольше 1,5 с). Сбрасывается на каждом взлёте. По нему уточняем ap_hover_throttle.
+constexpr uint32_t kHoverSettleMs = 1500;
+constexpr int16_t kHoverStillCms = 20;
+uint32_t hover_sum = 0, hover_n = 0;
+uint16_t hoverMotor() { return hover_n ? static_cast<uint16_t>(hover_sum / hover_n) : 0; }
 
 Phase phase = kOff;
 int32_t target_alt = 0;
@@ -40,7 +48,8 @@ uint32_t nudge_until = 0, phase_since = 0, landed_since = 0, link_lost_since = 0
 
 void setPhase(Phase p, uint32_t now) {
     if (p == phase) return;
-    Serial.printf("AP %s -> %s (alt=%ld cm)\n", kPhaseName[phase], kPhaseName[p], static_cast<long>(fc::tm.alt_cm));
+    Serial.printf("AP %s -> %s (alt=%ld cm, motors=%u, hover motors=%u n=%lu)\n", kPhaseName[phase], kPhaseName[p],
+                  static_cast<long>(fc::tm.alt_cm), fc::tm.motor_avg, hoverMotor(), static_cast<unsigned long>(hover_n));
     phase = p;
     phase_since = now;
     landed_since = 0;
@@ -53,6 +62,7 @@ bool canFly(uint32_t now) { return fc::alive(now) && fc::overrideSwitchOn() && f
 bool takeoff(int32_t alt_cm, uint32_t now) {
     if (!canFly(now) || (phase != kGround && phase != kHover)) return false;
     target_alt = constrain(alt_cm, 50, kMaxAltCm);
+    if (phase == kGround) hover_sum = hover_n = 0;  // новый полёт — меряем заново
     setPhase(kTakeoff, now);
     return true;
 }
@@ -86,8 +96,14 @@ void tick(uint32_t now, bool mesh_ok) {
     // Потеря меша в воздухе: висим kLinkLossHoverMs, потом садимся. Решение на борту.
     if (!mesh_ok) {
         if (!link_lost_since) link_lost_since = now;
-        if ((phase == kTakeoff || phase == kNudge) ) setPhase(kHover, now);
-        if (phase == kHover && now - link_lost_since > kLinkLossHoverMs) {
+        // Короткие обрывы маршрута (доли секунды — помехи пульта на 2,4 ГГц) пропускаем: телеметрия при них
+        // идёт, а взлёт или наклон, прерванный на полпути, только сбивает с толку.
+        const uint32_t lost_ms = now - link_lost_since;
+        if (lost_ms > kMeshGraceMs && (phase == kTakeoff || phase == kNudge)) {
+            Serial.println("AP mesh lost -> HOVER");
+            setPhase(kHover, now);
+        }
+        if (phase == kHover && lost_ms > kLinkLossHoverMs) {
             Serial.println("AP mesh lost -> LAND");
             setPhase(kLand, now);
         }
@@ -107,6 +123,10 @@ void tick(uint32_t now, bool mesh_ok) {
         break;
     case kHover:
         s.throttle = fc::tm.alt_cm > kMaxAltCm ? kDescendThr : kHoverThr;
+        if (now - phase_since > kHoverSettleMs && abs(fc::tm.vario_cms) < kHoverStillCms && fc::tm.motor_avg) {
+            static uint32_t last_sample = 0;        // ~ раз в 100 мс, чтобы не считать одно и то же значение много раз
+            if (now - last_sample >= 100) { last_sample = now; hover_sum += fc::tm.motor_avg; ++hover_n; }
+        }
         break;
     case kNudge:
         s.throttle = kHoverThr;

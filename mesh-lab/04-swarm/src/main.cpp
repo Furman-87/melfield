@@ -81,6 +81,7 @@ struct __attribute__((packed)) Data {
     uint8_t nbr_n, nbr[kMaxNbr];                    // TELEM: кого дрон слышит в обе стороны
     int16_t alt_cm, vario_cms;                      // FC-телеметрия: высота и вертикальная скорость по барометру
     uint8_t ap_phase;                               // FC-телеметрия: фаза автопилота
+    uint16_t motor_avg, hover_motor;                // FC-телеметрия: моторы сейчас и средние за ровное висение
 };
 
 constexpr size_t kMaxFrame = sizeof(Hello) > sizeof(Data) ? sizeof(Hello) : sizeof(Data);
@@ -374,6 +375,8 @@ void sendFcTelem(uint32_t now) {
     t.alt_cm = static_cast<int16_t>(constrain(fc::tm.alt_cm, -32000L, 32000L));
     t.vario_cms = fc::tm.vario_cms;
     t.ap_phase = ap::phase;
+    t.motor_avg = fc::tm.motor_avg;
+    t.hover_motor = ap::hoverMotor();
     t.cpath[1] = static_cast<uint8_t>(fc::tm.rssi > 1023 ? 100 : fc::tm.rssi * 100 / 1023);
     memcpy(&t.cpath[2], &fc::tm.arming_disable, 4);
     for (const auto& n : neighbors)
@@ -420,7 +423,8 @@ void gatewayData(Data d) {
                       d.batt_mv, d.cpath[0], d.cpath[1], static_cast<unsigned long>(adf),
                       d.alt_cm, d.vario_cms, d.ap_phase);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
-        printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ','); Serial.println();
+        printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ',');
+        Serial.printf(" %u %u\n", d.motor_avg, d.hover_motor);
     } else if (d.kind == kAck) {
         Serial.printf("ACK %02X %u %s %u %u ", d.src, d.id, d.op == kOk ? "OK" : "REJECTED", d.extra, d.hops);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
@@ -581,11 +585,12 @@ void loop() {
     if (now - last_fc_log >= 2000) {                // локальный лог по USB — для проверки на столе
         last_fc_log = now;
         Serial.printf("FC %s answers=%u errors=%u armed=%d roll=%.1f pitch=%.1f yaw=%d vbat=%.2fV rssi=%u "
-                      "disable=0x%lX alt=%ldcm vario=%d aux3=%u phase=%s\n",
+                      "disable=0x%lX alt=%ldcm vario=%d aux3=%u phase=%s motors=%u hover=%u\n",
                       fc::alive(now) ? "OK" : "NO-LINK", fc::tm.answers, fc::tm.errors, fc::tm.armed,
                       fc::tm.roll / 10.0, fc::tm.pitch / 10.0, fc::tm.yaw, fc::tm.vbat_mv / 1000.0, fc::tm.rssi,
                       static_cast<unsigned long>(fc::tm.arming_disable), static_cast<long>(fc::tm.alt_cm),
-                      fc::tm.vario_cms, fc::tm.rc[6], ap::kPhaseName[ap::phase]);
+                      fc::tm.vario_cms, fc::tm.rc[6], ap::kPhaseName[ap::phase], fc::tm.motor_avg,
+                      ap::hoverMotor());
     }
 #endif
     if (!is_gw && now - last_telem >= kTelemPeriodMs) { last_telem = now; sendTelem(); }
