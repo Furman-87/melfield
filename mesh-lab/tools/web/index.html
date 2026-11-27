@@ -79,6 +79,10 @@ svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select:
 .flight .big { display: grid; gap: 6px; }
 .flight .big button { min-width: 130px; font-weight: 650; }
 .go { color: var(--ok); } .land { color: var(--warn); }
+.pilot .ground { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.pilot .ground button { font-weight: 650; min-height: 40px; }
+.pilot .ground .big-stop { color: #fff; background: var(--bad); border-color: var(--bad); min-width: 140px; }
+.pilot .ground .gas.held { background: var(--warn); color: #000; }
 .scoutbody { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: start; margin: 8px 0; }
 .scoutbody .horizon { width: 72px; height: 72px; display: block; }
 .scoutbody .kv { margin: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -361,7 +365,7 @@ function btn(text, cls, fn, disabled) {
   if (flashUntil[text] > Date.now()) b.classList.add("pressed");
   const fire = () => { flashUntil[text] = Date.now() + 350; b.classList.add("pressed"); fn(); };
   b.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); fire(); });
-  b.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fire(); } });
+  b.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fire(); } });   // пробел — всегда ESTOP
   b.addEventListener("click", (e) => e.stopPropagation());
   return b;
 }
@@ -440,19 +444,31 @@ function pilotPanel(d) {
   const fc = d.fc || {};
   const box = document.createElement("div"); box.className = "pilot";
   const st = document.createElement("div"); st.className = "state";
-  const ready = fc.override && fc.armed && fc.link && d.status !== "LOST";
+  // Пульта нет: арм, дизарм и газ — с этой страницы. «Станция на связи» (hb) — мёртвый выключатель:
+  // нет сигнала со страницы 0,7 с — дрон сам дизармится.
+  const ready = fc.mac_arm && fc.armed && fc.link && fc.hb && d.status !== "LOST";
   st.innerHTML = "<b></b> <span></span>";
-  st.children[0].textContent = fc.override ? "Управление Маком: ВКЛ" : "Управление Маком: ВЫКЛ";
-  st.children[0].className = fc.override ? "okc" : "warnc";
-  st.children[1].textContent = !fc.override ? "— пилот: тумблер AUX3 в верхнее положение"
-    : !fc.armed ? "— пилот: ARM (газ в самом низу)" : `— фаза ${fc.phase}, высота ${((fc.alt ?? 0) / 100).toFixed(2)} м`;
+  st.children[0].textContent = fc.hb ? "Связь со станцией: ЕСТЬ" : "Связь со станцией: НЕТ";
+  st.children[0].className = fc.hb ? "okc" : "warnc";
+  st.children[1].textContent = !fc.link ? "— нет связи ESP с полётником"
+    : !fc.armed ? "— на земле, DISARMED" : `— ARMED, фаза ${fc.phase}${fc.gas ? ", ГАЗ" : ""}, высота ${((fc.alt ?? 0) / 100).toFixed(2)} м`;
   box.append(st);
   const phase = fc.phase || "OFF";
+  const ground = document.createElement("div"); ground.className = "ground";
+  const gasBtn = btn(gasHeld === d.id ? "ГАЗ… (отпусти — стоп)" : "ГАЗ на земле (держать)", "gas", () => { gasHeld = d.id; },
+    !(fc.armed && fc.mac_arm && fc.hb && (phase === "GROUND")));
+  if (gasHeld === d.id) gasBtn.classList.add("held");
+  ground.append(
+    btn("АРМ", "go", () => send(`arm ${d.id}`), fc.armed || !fc.hb || !fc.link || (fc.disable || []).includes("MSP")),
+    btn("ДИЗАРМ", "land big-stop", () => { gasHeld = null; send(`disarm ${d.id}`); }, false),
+    gasBtn,
+  );
+  box.append(ground);
   const air = phase === "HOVER" || phase === "NUDGE";
   box.append(
     seg("высота взлёта", "height", [50, 100, 150, 200], (v) => `${v / 100} м`),
     seg("сила наклона", "force", [50, 80, 120], (v) => ({ 50: "мягко", 80: "средне", 120: "сильно" })[v]),
-    seg("длительность", "ms", [300, 500, 1000], (v) => `${v / 1000} с`),
+    seg("разгон (+ столько же торможение)", "ms", [300, 500, 1000], (v) => `${v / 1000} с`),
   );
   const flight = document.createElement("div"); flight.className = "flight";
   const big = document.createElement("div"); big.className = "big";
@@ -603,8 +619,29 @@ async function poll() {
 }
 
 $("estop").addEventListener("click", () => send("estop"));
+
+// ----- Мёртвый выключатель и газ «пока держишь» -----
+// 10 раз в секунду говорим каждому разведчику «станция на связи». Перестали (закрыли/свернули вкладку,
+// уснул Мак, упала станция) — через 0,7 с дрон дизармится сам. Флаг «газ» — только пока кнопка зажата;
+// отпускание ловим на всём окне, потому что карточка перерисовывается и кнопка под пальцем меняется.
+let gasHeld = null;
+const stopGas = () => { gasHeld = null; };
+window.addEventListener("pointerup", stopGas);
+window.addEventListener("pointercancel", stopGas);
+window.addEventListener("blur", stopGas);
+document.addEventListener("visibilitychange", stopGas);
+setInterval(() => {
+  if (document.visibilityState !== "visible" || !state) return;
+  for (const d of state.drones || []) if (d.scout) send(`hb ${d.id} ${gasHeld === d.id ? 1 : 0}`);
+}, 100);
 $("resumeAll").addEventListener("click", () => send("resume all"));
-document.addEventListener("keydown", (e) => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); send("estop"); } });
+// Пробел — ESTOP всегда, где бы ни был фокус (даже на кнопке АРМ). Ловим раньше всех (capture).
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "Space") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  gasHeld = null;
+  if (!e.repeat) send("estop");
+}, true);
 poll();
 </script>
 </body>

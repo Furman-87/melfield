@@ -9,8 +9,10 @@
 """
 import http.server
 import json
+import os
 import pathlib
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -52,13 +54,15 @@ def serial_session(st, port):
     """Работает с открытым портом, пока он жив. Исключение — порт пропал."""
     alive = threading.Event()
     alive.set()
+    why = []
 
     def reader():
         buf = b""
         while alive.is_set():
             try:
                 buf += port.read(port.in_waiting or 1)
-            except (serial.SerialException, OSError, TypeError):
+            except (serial.SerialException, OSError, TypeError) as e:
+                why.append(f"{type(e).__name__}: {e}")  # настоящая причина — в журнал
                 alive.clear()
                 return
             while b"\n" in buf:
@@ -95,7 +99,8 @@ def serial_session(st, port):
                 else:
                     st.on_line(text)
             st.tick()
-    raise serial.SerialException("port lost")
+    raise serial.SerialException(f"port lost: {why[0] if why else '?'}; порт в системе: "
+                                 f"{'есть' if os.path.exists(port.port) else 'НЕТ'}")
 
 
 def serial_loop(st, port_name):
@@ -162,6 +167,11 @@ def main():
     port_name = sys.argv[1]
     st = station.Station(None)
     Handler.st = st
+    # Мак не должен засыпать, пока работает станция: во сне macOS снимает питание с USB, шлюз пропадает,
+    # USB будит Мак, через ~45 с он засыпает снова — обрывы каждые 47,7 с (найдено 2026-11-27).
+    # Экран гаснуть может. Запрет снимается сам, когда станция закрывается.
+    if sys.platform == "darwin":
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
     threading.Thread(target=serial_loop, args=(st, port_name), daemon=True).start()
     server = http.server.ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Станция: http://localhost:{PORT}  (Ctrl+C — выход)", flush=True)

@@ -42,6 +42,7 @@ constexpr uint8_t kChannel = 1;
 constexpr uint32_t kHelloPeriodMs = 200;
 constexpr uint32_t kNeighborTimeoutMs = 700;
 constexpr uint32_t kTelemPeriodMs = 500;
+constexpr uint32_t kFlightTelemMs = 100;            // разведчик заармлен: 10 Гц, чтобы по записи разбирать полёт
 constexpr uint32_t kLinkLostMs = 500;             // плюс 0,7 с, пока умрёт маршрут
 constexpr uint8_t kMaxHops = 6;
 constexpr int kMaxNodes = 8;
@@ -55,8 +56,9 @@ constexpr float kSpeedCmS = 100.0f;
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 enum : uint8_t { kHello = 1, kData = 2 };
-enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5 };
-enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7 };
+enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
+enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
+                 kArm = 8, kDisarm = 9 };
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -304,6 +306,8 @@ uint8_t execute(const Data& d) {
     case kTakeoff: return ap::takeoff(d.x, millis()) ? kOk : kRejected;
     case kHoverCmd: return ap::hover(millis()) ? kOk : kRejected;
     case kLandCmd: return ap::land(millis()) ? kOk : kRejected;
+    case kArm: return ap::arm(millis()) ? kOk : kRejected;
+    case kDisarm: ap::disarm("command"); return kOk;
     case kNudge: {
         int16_t yaw; memcpy(&yaw, d.cpath, 2);      // рысканье передаём в cpath (в CMD он не используется)
         return ap::nudge(d.x, d.y, yaw, d.batt_mv, millis()) ? kOk : kRejected;
@@ -323,6 +327,9 @@ uint8_t execute(const Data& d) {
 }
 
 void droneData(const Data& d) {
+#if SCOUT
+    if (d.kind == kHb && d.src == gw) { ap::heartbeat(d.op, millis()); return; }
+#endif
     if (d.kind == kCmd && d.src == gw) {
         if (have_cmd && d.id == last_cmd_id) {      // повтор: не выполняем снова, только отвечаем
             Serial.printf("CMD %u duplicate -> re-ack\n", d.id);
@@ -371,7 +378,9 @@ void sendFcTelem(uint32_t now) {
     t.id = ++telem_seq; t.op = state;
     t.x = fc::tm.roll; t.y = fc::tm.pitch; t.extra = static_cast<uint16_t>(fc::tm.yaw);
     t.batt_mv = fc::tm.vbat_mv;
-    t.cpath[0] = (fc::tm.armed ? 1 : 0) | (fc::alive(now) ? 2 : 0) | (fc::overrideSwitchOn() ? 4 : 0);
+    // флаги: 1 armed, 2 связь с FC, 4 ALTHOLD, 8 Мак просит арм, 16 станция на связи (HB), 32 газ на земле
+    t.cpath[0] = (fc::tm.armed ? 1 : 0) | (fc::alive(now) ? 2 : 0) | (fc::overrideSwitchOn() ? 4 : 0) |
+                 (ap::want_arm ? 8 : 0) | (ap::hbFresh(now) ? 16 : 0) | (ap::hb_gas ? 32 : 0);
     t.alt_cm = static_cast<int16_t>(constrain(fc::tm.alt_cm, -32000L, 32000L));
     t.vario_cms = fc::tm.vario_cms;
     t.ap_phase = ap::phase;
@@ -450,6 +459,7 @@ void handleFlood(Data d) {
     if (state != kEstopped) { Serial.printf("ESTOP %u received (hops=%u)\n", d.id, d.hops); setState(kEstopped); }
 #if SCOUT
     if (!fc::block_wanted) fc::estop();             // настоящий дрон: дизарм через Betaflight
+    ap::disarm("ESTOP");
 #endif
     sendAck(d.id, kOk, static_cast<uint16_t>(0x100 | d.op), d);                    // 0x100 — признак ответа на ESTOP
 }
@@ -483,6 +493,10 @@ void handleCommand(const String& line, uint32_t now) {
         const int16_t yaw16 = static_cast<int16_t>(constrain(yaw, -500, 500));
         memcpy(c.cpath, &yaw16, 2);
         Serial.printf(forward(c) ? "OK CMD %02X %u\n" : "ERR NO ROUTE %02X %u\n", dst, id);
+    } else if (sscanf(line.c_str(), "HB %x %u", &dst, &op) == 2 && is_gw) {
+        Data h = makeData(kHb, static_cast<uint8_t>(dst));     // без ответа и без печати: идёт 10 раз в секунду
+        h.op = static_cast<uint8_t>(op);
+        forward(h);
     } else if (sscanf(line.c_str(), "ESTOP %u %u", &id, &attempt) == 2 && is_gw) {
         Data e = makeData(kEstop, kAll);
         e.next = kAll; e.id = static_cast<uint16_t>(id); e.op = static_cast<uint8_t>(attempt);
@@ -593,7 +607,12 @@ void loop() {
                       ap::hoverMotor());
     }
 #endif
-    if (!is_gw && now - last_telem >= kTelemPeriodMs) { last_telem = now; sendTelem(); }
+#if SCOUT
+    const uint32_t telem_period = fc::tm.armed ? kFlightTelemMs : kTelemPeriodMs;   // в полёте — чаще, для записи
+#else
+    const uint32_t telem_period = kTelemPeriodMs;
+#endif
+    if (!is_gw && now - last_telem >= telem_period) { last_telem = now; sendTelem(); }
     if (is_gw && now - last_nbr >= kNbrReportMs) { last_nbr = now; gatewayNeighbors(now); }
     if (led_on && now - led_on > 20) { led(false); led_on = 0; }
 

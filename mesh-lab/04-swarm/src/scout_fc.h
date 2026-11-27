@@ -212,14 +212,19 @@ bool alive(uint32_t now) { return tm.answers && now - tm.last_ms < kStaleMs; }
 
 // Стики для MSP OVERRIDE. Порядок — «сырые» каналы приёмника (rcmap AETR): 0 roll, 1 pitch,
 // 2 throttle, 3 yaw, дальше AUX. Маска override = 15 (первые четыре), AUX Betaflight берёт с пульта.
-struct Sticks { uint16_t roll = 1500, pitch = 1500, throttle = 1000, yaw = 1500; };
+// С 2026-11-27 приёмник отключён (feature RX_MSP): ВСЕ каналы, включая тумблеры, задаёт ESP.
+// aux1 — ARM (>1700), aux2 — ANGLE (>1300), aux3 — ALTHOLD + MSP OVERRIDE (>1700), aux4 — BEEPER.
+struct Sticks {
+    uint16_t roll = 1500, pitch = 1500, throttle = 1000, yaw = 1500;
+    uint16_t aux1 = 1000, aux2 = 1800, aux3 = 1000, aux4 = 1000;
+};
 Sticks out;
 uint32_t last_rc_out = 0;
 
 void sendRc(uint32_t now) {
     if (now - last_rc_out < kRcOutMs) return;
     last_rc_out = now;
-    const uint16_t ch[8] = {out.roll, out.pitch, out.throttle, out.yaw, 1500, 1500, 1500, 1500};
+    const uint16_t ch[8] = {out.roll, out.pitch, out.throttle, out.yaw, out.aux1, out.aux2, out.aux3, out.aux4};
     uint8_t frame[6 + sizeof(ch)] = {'$', 'M', '<', sizeof(ch), kMspSetRawRc};
     uint8_t crc = sizeof(ch) ^ kMspSetRawRc;
     for (size_t i = 0; i < 8; ++i) {
@@ -231,6 +236,6 @@ void sendRc(uint32_t now) {
     Serial2.write(frame, sizeof(frame));
 }
 
-bool overrideSwitchOn() { return tm.rc[6] > 1700; }   // AUX3 вверху — пилот отдал управление ESP
+bool overrideSwitchOn() { return tm.rc[6] > 1700; }   // AUX3 (как его видит Betaflight): ALTHOLD включён
 
 }  // namespace fc
