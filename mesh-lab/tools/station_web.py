@@ -20,10 +20,12 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import serial  # noqa: E402
 
+import stand  # noqa: E402
 import station  # noqa: E402
 
 HOST, PORT = "127.0.0.1", 8765
 PAGE = pathlib.Path(__file__).resolve().parent / "web" / "index.html"
+STAND_PAGE = pathlib.Path(__file__).resolve().parent / "web" / "stand.html"
 lock = threading.Lock()
 lines = queue.Queue()
 info = {"gw_ok": False, "gw_id": None, "port_ok": False}
@@ -124,8 +126,20 @@ def serial_loop(st, port_name):
             time.sleep(1)
 
 
+def stand_loop(sim):
+    """Симуляция стенда (stand.py) — 10 шагов в секунду, под тем же замком, что и станция."""
+    last = time.time()
+    while True:
+        time.sleep(0.1)
+        now = time.time()
+        with lock:
+            sim.tick(now - last)
+        last = now
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     st = None
+    sim = None
 
     def log_message(self, *_):
         pass
@@ -142,6 +156,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/stand":
+            self.reply(200, STAND_PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif self.path == "/api/stand":
+            with lock:
+                body = json.dumps(self.sim.snapshot())
+            self.reply(200, body, "application/json")
         elif self.path == "/api/state":
             with lock:
                 body = json.dumps(snapshot(self.st))
@@ -150,7 +170,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(404, "not found", "text/plain")
 
     def do_POST(self):
-        if self.path != "/api/cmd":
+        if self.path not in ("/api/cmd", "/api/stand"):
             return self.reply(404, "not found", "text/plain")
         length = min(int(self.headers.get("Content-Length", 0)), 200)
         try:
@@ -159,7 +179,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(400, "bad request", "text/plain")
         if not cmd.isprintable():
             return self.reply(400, "bad request", "text/plain")
-        lines.put(("op", cmd))
+        if self.path == "/api/stand":               # симуляции шлюз не нужен — выполняем сразу
+            with lock:
+                self.sim.command(cmd.split())
+        else:
+            lines.put(("op", cmd))
         self.reply(200, "{}", "application/json")
 
 
@@ -167,6 +191,11 @@ def main():
     port_name = sys.argv[1]
     st = station.Station(None)
     Handler.st = st
+    # Стенд в симуляции. Настоящий выстрел (если включён на странице стенда) — обычная команда fire станции.
+    sim = stand.Stand()
+    sim.fire_hook = lambda node, power, ms: st.start_cmd(node, "fire", power, ms, what=f"ОГОНЬ (стенд) {power}% {ms} мс")
+    Handler.sim = sim
+    threading.Thread(target=stand_loop, args=(sim,), daemon=True).start()
     # Мак не должен засыпать, пока работает станция: во сне macOS снимает питание с USB, шлюз пропадает,
     # USB будит Мак, через ~45 с он засыпает снова — обрывы каждые 47,7 с (найдено 2026-11-27).
     # Экран гаснуть может. Запрет снимается сам, когда станция закрывается.
