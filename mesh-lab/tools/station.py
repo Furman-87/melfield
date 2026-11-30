@@ -13,6 +13,9 @@
   takeoff <id> [см]   взлёт на высоту (по умолчанию 100 см)
   hover <id>          висеть          land <id>    сесть (у земли — дизарм)
   nudge <id> <forward|back|left|right|yawl|yawr> [мс] [сила]   короткий наклон/поворот
+  Лазерный дрон:
+  laser_on <id> / laser_off <id>   разрешить / запретить лазер (запрет — и при потере связи со страницей)
+  fire <id> <мощность %> <мс>      один выстрел (только если лазер разрешён; до 1000 мс)
   table               напечатать реестр
 """
 import collections
@@ -29,8 +32,12 @@ ONLINE_S, LOST_S = 1.2, 3.0          # телеметрия идёт 2 раза 
 LOSS_DEGRADED = 0.2
 CMD_RETRY_S, CMD_TRIES = 0.3, 4
 ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
-OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7, "arm": 8, "disarm": 9}
-AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF"]
+OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7, "arm": 8, "disarm": 9,
+       "laser_on": 10, "laser_off": 11}
+AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL"]   # SPOOL — раскрутка до газа зависания перед ВЗЛЁТОМ
+# причина последнего дизарма (старшие 4 бита фазы в телеметрии; 0 — не было с момента арма)
+DISARM_REASONS = ["", "команда со страницы", "мёртвый выключатель (нет сигнала со страницы 0,7 с)", "ESTOP",
+                  "посадка", "оценка высоты сошла с ума", "Betaflight выключился сам"]
 # направление наклона -> (roll, pitch, yaw) в долях силы
 NUDGE_DIRS = {"forward": (0, 1, 0), "back": (0, -1, 0), "left": (-1, 0, 0), "right": (1, 0, 0),
               "yawl": (0, 0, -1), "yawr": (0, 0, 1)}
@@ -38,7 +45,8 @@ NUDGE_DIRS = {"forward": (0, 1, 0), "back": (0, -1, 0), "left": (-1, 0, 0), "rig
 FLIGHTS = pathlib.Path(__file__).resolve().parent.parent / "flights"   # mesh-lab/flights/*.csv
 FLIGHT_TAIL_S = 5.0                   # после дизарма пишем ещё столько секунд
 FLIGHT_COLS = ["t", "node", "seq", "hops", "phase", "armed", "override", "alt_cm", "rel_cm", "vario_cms",
-               "roll", "pitch", "yaw", "motors", "hover_motor", "vbat", "rssi", "disable"]
+               "roll", "pitch", "yaw", "motors", "hover_motor", "vbat", "rssi", "disable",
+               "baro_raw_cm", "baro_temp_c", "acc_z_g", "gas_level", "gas_cut", "laser_on"]
 
 start = time.time()
 LOG = collections.deque(maxlen=300)   # последние события — для веб-интерфейса
@@ -106,7 +114,9 @@ class FlightLog:
         rel = fc["alt"] - self.base if self.base is not None else ""
         self.writer.writerow([f"{now - self.t0:.2f}", node, seq, hops, fc["phase"], int(fc["armed"]),
                               int(fc["override"]), fc["alt"], rel, fc["vario"], fc["roll"], fc["pitch"], fc["yaw"],
-                              fc["motors"], fc["hover_motor"], fc["vbat"], fc["rssi"], "|".join(fc["disable"])])
+                              fc["motors"], fc["hover_motor"], fc["vbat"], fc["rssi"], "|".join(fc["disable"]),
+                              fc["baro_raw"], fc["baro_temp"], fc["acc_z"], fc["gas_level"], int(fc["gas_cut"]),
+                              int(fc["laser_on"])])
         if fc["phase"] == "GROUND" and not fc["armed"]:
             self.base = None
         if now > self.until:
@@ -179,7 +189,7 @@ class Station:
     def on_line(self, text):
         now = time.time()
         parts = text.split()
-        if parts[0] == "FC" and len(parts) in (17, 19):
+        if parts[0] == "FC" and len(parts) in (17, 19, 23):
             node, seq, hops, state = parts[1], int(parts[2]), int(parts[3]), parts[4]
             roll, pitch, yaw, mv, flags, rssi = map(int, parts[5:11])
             d = self.drones.get(node)
@@ -189,21 +199,35 @@ class Station:
             if d.seen and seq < d.seen[-1][1]:
                 d.seen = []
             d.seen.append((now, seq))
-            alt, vario, phase = int(parts[12]), int(parts[13]), int(parts[14])
+            alt, vario, phase_raw = int(parts[12]), int(parts[13]), int(parts[14])
+            phase, dr, gas_cut = phase_raw & 15, (phase_raw >> 4) & 7, bool(phase_raw & 0x80)
             fc = dict(armed=bool(flags & 1), link=bool(flags & 2), override=bool(flags & 4),
                       mac_arm=bool(flags & 8), hb=bool(flags & 16), gas=bool(flags & 32),
+                      laser=bool(flags & 64), laser_on=bool(flags & 128), gas_cut=gas_cut,
                       roll=roll / 10, pitch=pitch / 10, yaw=yaw, vbat=mv / 1000, rssi=rssi,
                       disable=arming_reasons(int(parts[11], 16)), alt=alt, vario=vario,
-                      phase=AP_PHASES[phase] if phase < len(AP_PHASES) else "?")
+                      phase=AP_PHASES[phase] if phase < len(AP_PHASES) else "?",
+                      disarm_reason=DISARM_REASONS[dr] if dr < len(DISARM_REASONS) else f"код {dr}")
             # моторы (1000..2000) сейчас и в среднем за ровное висение; из второго — оценка ap_hover_throttle
-            motors, hover = (int(parts[17]), int(parts[18])) if len(parts) == 19 else (0, 0)
+            motors, hover = (int(parts[17]), int(parts[18])) if len(parts) >= 19 else (0, 0)
             fc.update(motors=motors, hover_motor=hover, hover_thr=hover_throttle(hover))
+            # «лёгкий чёрный ящик»: сырой барометр (см), его температура (°C), ускорение z (g), уровень газа на земле
+            if len(parts) == 23:
+                fc.update(baro_raw=int(parts[19]), baro_temp=int(parts[20]) / 100, acc_z=round(int(parts[21]) / 2048, 3),
+                          gas_level=int(parts[22]))
+            else:
+                fc.update(baro_raw="", baro_temp="", acc_z="", gas_level="")
             old = d.fc
             self.flight.feed(now, node, seq, hops, fc)
             if old and old["armed"] != fc["armed"]:
-                log(f"SCOUT {node} {'ARMED' if fc['armed'] else 'DISARMED'}")
+                why = f" — причина: {fc['disarm_reason']}" if not fc["armed"] and fc["disarm_reason"] else ""
+                log(f"SCOUT {node} {'ARMED' if fc['armed'] else 'DISARMED'}{why}")
+            if old and fc["disarm_reason"] and old.get("disarm_reason") != fc["disarm_reason"] and old["armed"] == fc["armed"]:
+                log(f"SCOUT {node} причина дизарма: {fc['disarm_reason']}")
             if old and old.get("phase") != fc["phase"]:
                 log(f"SCOUT {node} фаза {old.get('phase')} -> {fc['phase']} (высота {alt} см)")
+            if old and fc["phase"] == "GROUND" and hover and old.get("hover_motor") != hover:
+                log(f"SCOUT {node} ТЕСТ ОТРЫВА: оторвался на моторах {hover} → ap_hover_throttle ≈ {fc['hover_thr']}")
             if old and old.get("phase") == "HOVER" and fc["phase"] != "HOVER" and hover:
                 log(f"SCOUT {node} газ зависания: моторы {hover} → ap_hover_throttle ≈ {fc['hover_thr']}")
             if old and old.get("override") != fc["override"]:
@@ -212,6 +236,10 @@ class Station:
                 log(f"SCOUT {node} сигнал «станция на связи»: {'есть' if fc['hb'] else 'НЕТ (мёртвый выключатель)'}")
             if old and old.get("gas") != fc["gas"]:
                 log(f"SCOUT {node} газ на земле: {'ДАЁМ' if fc['gas'] else 'отпустили'}")
+            if old and fc["gas_cut"] and not old.get("gas_cut"):
+                log(f"SCOUT {node} ГАЗ СНЯТ защитой: дрон начал отрываться или заваливаться")
+            if old and old.get("laser_on") != fc["laser_on"]:
+                log(f"SCOUT {node} ЛАЗЕР: {'РАЗРЕШЁН' if fc['laser_on'] else 'запрещён'}")
             if old and old["link"] != fc["link"]:
                 log(f"SCOUT {node} связь с полётным контроллером: {'есть' if fc['link'] else 'НЕТ'}")
             if state != d.state and d.state != "?":
@@ -281,7 +309,8 @@ class Station:
             self.print_table()
         elif op == "hb" and len(w) == 3:
             # «станция на связи» для мёртвого выключателя: 10 раз в секунду, без журнала и без ответа
-            self.send(f"HB {w[1]} {1 if w[2] == '1' else 0}")
+            level = int(w[2]) if w[2].isdigit() else 0          # газ на земле: 0 — нет, 1..4 — 10/15/20/25 %, 5 — тест отрыва
+            self.send(f"HB {w[1]} {min(level, 5)}")
         elif op == "estop":
             self.start_estop()
         elif op == "takeoff" and len(w) >= 2:
@@ -291,6 +320,11 @@ class Station:
             force = int(w[4]) if len(w) > 4 else 80
             r, pt, yw = NUDGE_DIRS[w[2]]
             self.start_cmd(w[1], op, r * force, pt * force, ms, yw * force * 2, what=f"nudge {w[2]} {ms}мс")
+        elif op in ("fire", "laser_on") and len(w) >= 2 and w[1] == "all":
+            log(f"ERR {op} — только для одного дрона, не all")
+        elif op == "fire" and len(w) >= 4:
+            power, ms = int(w[2]), int(w[3])
+            self.start_cmd(w[1], op, power, ms, what=f"ОГОНЬ {power}% {ms} мс")
         elif op in OPS:
             targets = [n for n in self.drones] if len(w) > 1 and w[1] == "all" else w[1:2]
             if not targets:

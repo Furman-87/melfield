@@ -8,13 +8,34 @@
 // побайтно в loop() — ничего не ждём и не блокируем меш.
 #pragma once
 #include <Arduino.h>
+#if defined(ESP8266)
+#include <SoftwareSerial.h>
+#endif
+
+// Сколько миллисекунд прошло от метки t до now. Метка может оказаться ПОЗЖЕ now: loop() берёт now в начале
+// прохода, а пакет, разобранный в том же проходе, ставит метку millis() — на 1–2 мс позже. Тогда «now − t»
+// в беззнаковых давало ~49 дней, и мёртвый выключатель дизармил дрон при живой связи (2026-11-30, дрон 02).
+inline uint32_t since(uint32_t now, uint32_t t) {
+    const int32_t d = static_cast<int32_t>(now - t);
+    return d > 0 ? static_cast<uint32_t>(d) : 0;
+}
 
 namespace fc {
 
+#if defined(ESP8266)
+// Лазерный дрон: NodeMCU -> DAKEFPV F722, UART1 (MSP, 57600). Свободного аппаратного UART у ESP8266 нет
+// (UART0 — это USB), поэтому программный, как в прошивке лазера: D7 (GPIO13) <- T1, D6 (GPIO12) -> R1.
+constexpr int kRxPin = 13;
+constexpr int kTxPin = 12;
+constexpr uint32_t kBaud = 57600;
+SoftwareSerial port;
+#else
 constexpr int kRxPin = 26;
 constexpr int kTxPin = 27;
 constexpr uint32_t kBaud = 115200;
-constexpr uint32_t kPollMs = 50;                    // каждый из трёх запросов — примерно раз в 150 мс
+HardwareSerial& port = Serial2;
+#endif
+constexpr uint32_t kPollMs = 20;                    // 50 запросов в секунду (см. kOrder): ~2,4 КБ/с вместе со стиками — при 57600 запас вдвое
 constexpr uint32_t kStaleMs = 1000;                 // нет ответов дольше — считаем, что связи с ПК нет
 constexpr uint32_t kSwapMs = 3000;                  // столько молчит — пробуем поменять RX и TX местами
 
@@ -23,6 +44,10 @@ constexpr uint8_t kMspAttitude = 108;
 constexpr uint8_t kMspAnalog = 110;
 constexpr uint8_t kMspAltitude = 109;               // высота (см) и вертикальная скорость (см/с) по барометру
 constexpr uint8_t kMspMotor = 104;                 // выход на моторы, 1000..2000 — по нему узнаём реальный газ зависания
+constexpr uint8_t kMspRawImu = 102;                 // ускорения (2048 = 1 g) — защита от отрыва при газе на земле
+constexpr uint8_t kMspDebug = 254;                  // debug[0..7]; при debug_mode = BARO: [2] температура (0,01 °C), [3] сырой барометр (см)
+constexpr uint8_t kMspGpsRescue = 135;              // настройки автопилота; байты 12–13 — ap_hover_throttle (проверено на 2026.6.2)
+constexpr uint32_t kCfgPollMs = 2000;
 constexpr uint8_t kMspRc = 105;                     // итоговые каналы (после override) — видно тумблеры пилота
 constexpr uint8_t kMspSetRawRc = 200;               // стики от нас; Betaflight берёт их только в режиме MSP OVERRIDE
 constexpr uint32_t kRcOutMs = 20;                   // 50 Гц; без кадров 300 мс Betaflight сам вернёт каналы пульту
@@ -39,6 +64,11 @@ struct Telemetry {
     int32_t alt_cm = 0;                             // высота по барометру от точки арма
     int16_t vario_cms = 0;
     uint16_t rc[8] = {};
+    uint16_t hover_cfg = 0;                         // ap_hover_throttle из полётника (0 — ещё не прочитали)
+    int16_t baro_cm = 0;                            // сырой барометр (без фильтра Betaflight), см — нужен debug_mode = BARO
+    int16_t baro_temp = 0;                          // температура барометра, 0,01 °C
+    int16_t acc[3] = {};                            // ускорение по осям платы, 2048 = 1 g
+    uint32_t acc_ms = 0;                            // когда пришло
     uint16_t motor_avg = 0;                         // среднее по моторам, 1000..2000 (0 — моторы стоят/нет данных)                            // каналы: roll, pitch, yaw, throttle, aux1..aux4
     uint32_t alt_ms = 0;                            // когда пришла последняя высота
     uint32_t last_ms = 0;                           // когда пришёл последний правильный ответ
@@ -52,15 +82,22 @@ enum Step : uint8_t { kHeader1, kHeader2, kDir, kSize, kCmd, kPayload, kCrc };
 Step step = kHeader1;
 uint8_t size = 0, cmd = 0, crc = 0, got = 0;
 uint8_t buf[64];
-const uint8_t kOrder[] = {kMspStatusEx, kMspAltitude, kMspRc, kMspMotor, kMspAttitude, kMspAltitude, kMspAnalog, kMspMotor};
+// 20 слотов по 20 мс = 400 мс: ускорение каждые 40 мс; высота, сырой барометр, моторы — каждые 200 мс; остальное — 400 мс.
+const uint8_t kOrder[] = {kMspStatusEx, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu, kMspRc, kMspRawImu,
+                          kMspMotor, kMspRawImu, kMspAttitude, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu,
+                          kMspAnalog, kMspRawImu, kMspMotor, kMspRawImu};
 uint8_t next = 0;
-uint32_t last_poll = 0;
+uint32_t last_poll = 0, last_cfg = 0;
 bool swapped = false;                               // провода RX/TX перепутаны — работаем на обменённых пинах
 uint32_t last_swap = 0;
 
 void open() {
-    Serial2.end();
-    Serial2.begin(kBaud, SERIAL_8N1, swapped ? kTxPin : kRxPin, swapped ? kRxPin : kTxPin);
+    port.end();
+#if defined(ESP8266)
+    port.begin(kBaud, SWSERIAL_8N1, swapped ? kTxPin : kRxPin, swapped ? kRxPin : kTxPin, false, 128);
+#else
+    port.begin(kBaud, SERIAL_8N1, swapped ? kTxPin : kRxPin, swapped ? kRxPin : kTxPin);
+#endif
 }
 
 uint16_t u16(const uint8_t* p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
@@ -68,7 +105,7 @@ uint32_t u32(const uint8_t* p) { return u16(p) | static_cast<uint32_t>(u16(p + 2
 
 void request(uint8_t c) {
     const uint8_t frame[] = {'$', 'M', '<', 0, c, c};   // размер 0, crc = 0 ^ c
-    Serial2.write(frame, sizeof(frame));
+    port.write(frame, sizeof(frame));
 }
 
 void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
@@ -94,6 +131,20 @@ void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
         tm.alt_cm = static_cast<int32_t>(u32(p));
         tm.vario_cms = static_cast<int16_t>(u16(p + 4));
         tm.alt_ms = now;
+        break;
+    case kMspRawImu:
+        if (n < 6) return;
+        for (uint8_t i = 0; i < 3; ++i) tm.acc[i] = static_cast<int16_t>(u16(p + 2 * i));
+        tm.acc_ms = now;
+        break;
+    case kMspGpsRescue:
+        if (n < 14) return;
+        tm.hover_cfg = u16(p + 12);
+        break;
+    case kMspDebug:
+        if (n < 8) return;
+        tm.baro_temp = static_cast<int16_t>(u16(p + 4));
+        tm.baro_cm = static_cast<int16_t>(u16(p + 6));
         break;
     case kMspRc:
         for (uint8_t i = 0; i < 8 && 2 * i + 1 < n; ++i) tm.rc[i] = u16(p + 2 * i);
@@ -148,10 +199,12 @@ void feed(uint8_t b, uint32_t now) {
 // Диагностика проводов: UART в покое держит свою передачу (TX) в «1». Подтягиваем наши пины к земле и
 // читаем: HIGH — провод к TX контроллера на месте; LOW — провода нет (или это вход RX контроллера).
 void probeWires() {
+#if !defined(ESP8266)                               // у ESP8266 нет подтяжки к земле на этих пинах
     for (int pin : {kRxPin, kTxPin}) pinMode(pin, INPUT_PULLDOWN);
     delay(5);
     Serial.printf("FC wire probe: GPIO%d=%s GPIO%d=%s (HIGH = wire to FC TX present)\n",
                   kRxPin, digitalRead(kRxPin) ? "HIGH" : "LOW", kTxPin, digitalRead(kTxPin) ? "HIGH" : "LOW");
+#endif
 }
 
 void begin() { probeWires(); detail::open(); }
@@ -170,7 +223,7 @@ void sendArmingDisabled(bool disable) {
     const uint8_t v = disable ? 1 : 0;
     const uint8_t frame[] = {'$', 'M', '<', 1, kMspSetArmingDisabled, v,
                              static_cast<uint8_t>(1 ^ kMspSetArmingDisabled ^ v)};
-    Serial2.write(frame, sizeof(frame));
+    port.write(frame, sizeof(frame));
 }
 
 void estop() {
@@ -200,8 +253,11 @@ void poll(uint32_t now) {
         Serial.printf("FC no answers -> trying RX=GPIO%d TX=GPIO%d\n",
                       detail::swapped ? kTxPin : kRxPin, detail::swapped ? kRxPin : kTxPin);
     }
-    while (Serial2.available()) detail::feed(static_cast<uint8_t>(Serial2.read()), now);
-    if (now - detail::last_poll >= kPollMs) {
+    while (port.available()) detail::feed(static_cast<uint8_t>(port.read()), now);
+    if (now - detail::last_cfg >= kCfgPollMs) {     // редко: настройка меняется только из CLI
+        detail::last_cfg = now;
+        detail::request(kMspGpsRescue);
+    } else if (now - detail::last_poll >= kPollMs) {
         detail::last_poll = now;
         detail::request(detail::kOrder[detail::next]);
         detail::next = (detail::next + 1) % sizeof(detail::kOrder);
@@ -213,7 +269,8 @@ bool alive(uint32_t now) { return tm.answers && now - tm.last_ms < kStaleMs; }
 // Стики для MSP OVERRIDE. Порядок — «сырые» каналы приёмника (rcmap AETR): 0 roll, 1 pitch,
 // 2 throttle, 3 yaw, дальше AUX. Маска override = 15 (первые четыре), AUX Betaflight берёт с пульта.
 // С 2026-11-27 приёмник отключён (feature RX_MSP): ВСЕ каналы, включая тумблеры, задаёт ESP.
-// aux1 — ARM (>1700), aux2 — ANGLE (>1300), aux3 — ALTHOLD + MSP OVERRIDE (>1700), aux4 — BEEPER.
+// aux1 — ARM (>1700), aux2 — ANGLE (>1300, только в полёте; на земле ACRO), aux3 — ALTHOLD + MSP OVERRIDE (>1700),
+// aux4 — BEEPER.
 struct Sticks {
     uint16_t roll = 1500, pitch = 1500, throttle = 1000, yaw = 1500;
     uint16_t aux1 = 1000, aux2 = 1800, aux3 = 1000, aux4 = 1000;
@@ -233,7 +290,7 @@ void sendRc(uint32_t now) {
     }
     for (size_t i = 5; i < 5 + sizeof(ch); ++i) crc ^= frame[i];
     frame[5 + sizeof(ch)] = crc;
-    Serial2.write(frame, sizeof(frame));
+    port.write(frame, sizeof(frame));
 }
 
 bool overrideSwitchOn() { return tm.rc[6] > 1700; }   // AUX3 (как его видит Betaflight): ALTHOLD включён

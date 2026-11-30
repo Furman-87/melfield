@@ -83,6 +83,7 @@ svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select:
 .pilot .ground button { font-weight: 650; min-height: 40px; }
 .pilot .ground .big-stop { color: #fff; background: var(--bad); border-color: var(--bad); min-width: 140px; }
 .pilot .ground .gas.held { background: var(--warn); color: #000; }
+.pilot .laser { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
 .scoutbody { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: start; margin: 8px 0; }
 .scoutbody .horizon { width: 72px; height: 72px; display: block; }
 .scoutbody .kv { margin: 0; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -428,7 +429,8 @@ function horizon(roll, pitch) {
 }
 
 // Настройки пульта разведчика живут вне перерисовки — карточка обновляется 4 раза в секунду.
-const ctl = { height: 100, force: 80, ms: 500 };
+const ctl = { height: 100, force: 80, ms: 500, lpower: 10, lms: 300, gas: 1 };
+const GAS_PCT = { 1: 10, 2: 15, 3: 20, 4: 25 };      // уровни газа на земле -> примерно % тяги моторов
 function seg(label, key, values, fmt) {
   const r = document.createElement("div"); r.className = "row2";
   const l = document.createElement("span"); l.textContent = label; r.append(l);
@@ -451,19 +453,29 @@ function pilotPanel(d) {
   st.children[0].textContent = fc.hb ? "Связь со станцией: ЕСТЬ" : "Связь со станцией: НЕТ";
   st.children[0].className = fc.hb ? "okc" : "warnc";
   st.children[1].textContent = !fc.link ? "— нет связи ESP с полётником"
-    : !fc.armed ? "— на земле, DISARMED" : `— ARMED, фаза ${fc.phase}${fc.gas ? ", ГАЗ" : ""}, высота ${((fc.alt ?? 0) / 100).toFixed(2)} м`;
+    : !fc.armed ? `— на земле, DISARMED${fc.disarm_reason ? ` (последний дизарм: ${fc.disarm_reason})` : ""}` : `— ARMED, фаза ${fc.phase}${fc.gas ? ", ГАЗ" : ""}, высота ${((fc.alt ?? 0) / 100).toFixed(2)} м`;
   box.append(st);
   const phase = fc.phase || "OFF";
   const ground = document.createElement("div"); ground.className = "ground";
-  const gasBtn = btn(gasHeld === d.id ? "ГАЗ… (отпусти — стоп)" : "ГАЗ на земле (держать)", "gas", () => { gasHeld = d.id; },
+  const gasBtn = btn(gasHeld === d.id && !liftHeld ? `ГАЗ ${GAS_PCT[ctl.gas]}%… (отпусти — стоп)` : `ГАЗ ${GAS_PCT[ctl.gas]}% на земле (держать)`, "gas", () => { gasHeld = d.id; liftHeld = false; },
     !(fc.armed && fc.mac_arm && fc.hb && (phase === "GROUND")));
-  if (gasHeld === d.id) gasBtn.classList.add("held");
+  if (gasHeld === d.id && !liftHeld) gasBtn.classList.add("held");
+  // Тест отрыва: газ сам растёт с 20 % ~1 %/с, пока дрон не начнёт подниматься (тогда газ снимается) — до ~40 %.
+  const liftBtn = btn(gasHeld === d.id && liftHeld ? "ТЕСТ ОТРЫВА… (отпусти — стоп)" : "ТЕСТ ОТРЫВА (держать, на привязи!)", "gas",
+    () => { gasHeld = d.id; liftHeld = true; }, !(fc.armed && fc.mac_arm && fc.hb && (fc.phase === "GROUND")));
+  if (gasHeld === d.id && liftHeld) liftBtn.classList.add("held");
   ground.append(
     btn("АРМ", "go", () => send(`arm ${d.id}`), fc.armed || !fc.hb || !fc.link || (fc.disable || []).includes("MSP")),
     btn("ДИЗАРМ", "land big-stop", () => { gasHeld = null; send(`disarm ${d.id}`); }, false),
-    gasBtn,
+    gasBtn, liftBtn,
   );
   box.append(ground);
+  box.append(seg("газ на земле (дрон привязан!)", "gas", [1, 2, 3, 4], (v) => `${GAS_PCT[v]}%`));
+  if (fc.gas_cut) {
+    const w = document.createElement("div"); w.className = "reasons badc";
+    w.textContent = "ГАЗ СНЯТ защитой: дрон начал отрываться или заваливаться. Отпусти кнопку.";
+    box.append(w);
+  }
   const air = phase === "HOVER" || phase === "NUDGE";
   box.append(
     seg("высота взлёта", "height", [50, 100, 150, 200], (v) => `${v / 100} м`),
@@ -475,7 +487,7 @@ function pilotPanel(d) {
   big.append(
     btn(`ВЗЛЁТ ${ctl.height / 100} м`, "go", () => send(`takeoff ${d.id} ${ctl.height}`), !ready || !(phase === "GROUND" || phase === "HOVER")),
     btn("ВИСЕТЬ", "", () => send(`hover ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "LAND")),
-    btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF")),
+    btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "SPOOL")),
   );
   const pad = document.createElement("div"); pad.className = "pad";
   const nd = (dir) => () => send(`nudge ${d.id} ${dir} ${ctl.ms} ${ctl.force}`);
@@ -486,6 +498,31 @@ function pilotPanel(d) {
   }
   flight.append(big, pad);
   box.append(flight);
+  if (fc.laser) box.append(laserPanel(d));
+  return box;
+}
+
+// Лазер — два шага, как на пульте: РАЗРЕШИТЬ (тумблер) и ОГОНЬ (один выстрел на нажатие).
+// Разрешение дрон снимает сам, если страница замолчит (вкладка закрыта/скрыта), по ESTOP (пробел) и при потере связи.
+function laserPanel(d) {
+  const fc = d.fc || {};
+  const box = document.createElement("div"); box.className = "laser";
+  const st = document.createElement("div"); st.className = "state";
+  st.innerHTML = "<b></b> <span></span>";
+  st.children[0].textContent = fc.laser_on ? "ЛАЗЕР РАЗРЕШЁН" : "Лазер запрещён";
+  st.children[0].className = fc.laser_on ? "badc" : "";
+  st.children[1].textContent = fc.laser_on ? "— ОГОНЬ выстрелит сразу. Очки!" : "— сначала «разрешить»";
+  box.append(st,
+    seg("мощность", "lpower", [1, 10, 30, 60, 100], (v) => `${v}%`),
+    seg("длительность", "lms", [100, 300, 500, 1000], (v) => `${v / 1000} с`));
+  const row = document.createElement("div"); row.className = "ground";
+  const ok = fc.hb && d.status !== "LOST" && d.state !== "ESTOP";
+  row.append(
+    btn("РАЗРЕШИТЬ ЛАЗЕР", "", () => send(`laser_on ${d.id}`), fc.laser_on || !ok),
+    btn("ЗАПРЕТИТЬ", "go", () => send(`laser_off ${d.id}`), false),
+    btn(`ОГОНЬ ${ctl.lpower}% ${ctl.lms / 1000} с`, "fire big-stop", () => send(`fire ${d.id} ${ctl.lpower} ${ctl.lms}`), !fc.laser_on || !ok),
+  );
+  box.append(row);
   return box;
 }
 
@@ -501,6 +538,7 @@ function scoutCard(d, row) {
   grid.append(kv("крен", `${(fc.roll ?? 0).toFixed(1)}°`), kv("тангаж", `${(fc.pitch ?? 0).toFixed(1)}°`),
     kv("курс", `${fc.yaw ?? 0}°`), kv("батарея", fc.vbat > 1 ? `${fc.vbat.toFixed(2)} В` : "нет"),
     kv("высота (баро)", `${((fc.alt ?? 0) / 100).toFixed(2)} м`), kv("верт. скорость", `${((fc.vario ?? 0) / 100).toFixed(2)} м/с`),
+    kv("барометр сырой", fc.baro_raw !== "" && fc.baro_raw !== undefined ? `${(fc.baro_raw / 100).toFixed(2)} м, ${fc.baro_temp} °C` : "—"),
     kv("моторы", fc.motors ? `${Math.round((fc.motors - 1000) / 10)}%` : "стоят"),
     kv("газ зависания", fc.hover_thr ? `${fc.hover_thr} (моторы ${Math.round((fc.hover_motor - 1000) / 10)}%)` : "ещё не мерили"),
     kv("RSSI пульта", `${fc.rssi ?? 0}%`), kv("прыжков", d.hops), kv("последний пакет", `${d.age} с`), kv("потери 10 с", `${d.loss}%`),
@@ -624,15 +662,15 @@ $("estop").addEventListener("click", () => send("estop"));
 // 10 раз в секунду говорим каждому разведчику «станция на связи». Перестали (закрыли/свернули вкладку,
 // уснул Мак, упала станция) — через 0,7 с дрон дизармится сам. Флаг «газ» — только пока кнопка зажата;
 // отпускание ловим на всём окне, потому что карточка перерисовывается и кнопка под пальцем меняется.
-let gasHeld = null;
-const stopGas = () => { gasHeld = null; };
+let gasHeld = null, liftHeld = false;
+const stopGas = () => { gasHeld = null; liftHeld = false; };
 window.addEventListener("pointerup", stopGas);
 window.addEventListener("pointercancel", stopGas);
 window.addEventListener("blur", stopGas);
 document.addEventListener("visibilitychange", stopGas);
 setInterval(() => {
   if (document.visibilityState !== "visible" || !state) return;
-  for (const d of state.drones || []) if (d.scout) send(`hb ${d.id} ${gasHeld === d.id ? 1 : 0}`);
+  for (const d of state.drones || []) if (d.scout) send(`hb ${d.id} ${gasHeld === d.id ? (liftHeld ? 5 : ctl.gas) : 0}`);
 }, 100);
 $("resumeAll").addEventListener("click", () => send("resume all"));
 // Пробел — ESTOP всегда, где бы ни был фокус (даже на кнопке АРМ). Ловим раньше всех (capture).

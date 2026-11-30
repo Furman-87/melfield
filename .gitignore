@@ -6,3 +6,6 @@ site/storage/*
 !site/storage/.htaccess
 
 .DS_Store
+
+# сырые логи blackbox (большие бинарники)
+betaflight/blackbox-laser-*/

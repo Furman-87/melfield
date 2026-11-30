@@ -17,17 +17,31 @@
 // Команды шлюзу по USB: GW | CMD <dst> <id> <op> <x> <y> | ESTOP <id> <attempt>
 //                       | BLOCK <id> | UNBLOCK <id> | ROUTES   (id узлов — hex)
 #include <Arduino.h>
+#if defined(ESP8266)
+// Лазерный дрон: NodeMCU (ESP8266). Другой API ESP-NOW, нет FreeRTOS — остальное общее.
+#include <ESP8266WiFi.h>
+#include <espnow.h>
+#else
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#endif
 
 #ifndef SCOUT
 #define SCOUT 0                                     // 1 — настоящий дрон-разведчик: телеметрия из Betaflight по MSP
 #endif
 #if SCOUT
+#if !defined(ESP8266)
 #include <esp_task_wdt.h>
+#endif
 #include "scout_fc.h"
 #include "autopilot.h"
+#endif
+#ifndef LASER
+#define LASER 0                                     // 1 — лазерный дрон: ОГОНЬ по мешу (laser_link.h)
+#endif
+#if LASER
+#include "laser_link.h"
 #endif
 
 #ifndef LED_PIN
@@ -58,7 +72,7 @@ const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 enum : uint8_t { kHello = 1, kData = 2 };
 enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
 enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
-                 kArm = 8, kDisarm = 9 };
+                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11 };
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -84,11 +98,37 @@ struct __attribute__((packed)) Data {
     int16_t alt_cm, vario_cms;                      // FC-телеметрия: высота и вертикальная скорость по барометру
     uint8_t ap_phase;                               // FC-телеметрия: фаза автопилота
     uint16_t motor_avg, hover_motor;                // FC-телеметрия: моторы сейчас и средние за ровное висение
+    // «Лёгкий чёрный ящик» (2026-11-30): чтобы разбирать тесты по записи станции, без USB и blackbox.
+    int16_t baro_cm, baro_temp;                     // сырой барометр (см) и его температура (0,01 °C), debug_mode = BARO
+    int16_t acc_z;                                  // вертикальное ускорение платы, 2048 = 1 g
+    uint8_t gas_level;                              // газ на земле: 0 — нет, 1..4 — 10/15/20/25 %
 };
 
 constexpr size_t kMaxFrame = sizeof(Hello) > sizeof(Data) ? sizeof(Hello) : sizeof(Data);
 struct Frame { uint8_t from; uint8_t len; uint8_t bytes[kMaxFrame]; };
+#if defined(ESP8266)
+// ESP8266: колбэк ESP-NOW вызывается системой между итерациями loop(), а не из прерывания
+// посреди нашего кода — простого кольца хватает.
+constexpr uint8_t kRing = 16;
+Frame ring[kRing];
+uint8_t ring_head = 0, ring_tail = 0;
+void pushFrame(const Frame& f) {
+    const uint8_t n = (ring_head + 1) % kRing;
+    if (n == ring_tail) return;                     // переполнено — кадр теряем, как и xQueueSend с таймаутом 0
+    ring[ring_head] = f; ring_head = n;
+}
+bool popFrame(Frame& f) {
+    if (ring_tail == ring_head) return false;
+    f = ring[ring_tail]; ring_tail = (ring_tail + 1) % kRing;
+    return true;
+}
+uint32_t hwRandom() { return os_random(); }
+#else
 QueueHandle_t frames;
+void pushFrame(const Frame& f) { xQueueSend(frames, &f, 0); }
+bool popFrame(Frame& f) { return xQueueReceive(frames, &f, 0) == pdTRUE; }
+uint32_t hwRandom() { return esp_random(); }
+#endif
 
 struct Neighbor {
     bool used = false;
@@ -142,11 +182,18 @@ void onReceive(const uint8_t* mac, const uint8_t* data, int len) {
     f.from = mac[5];
     f.len = static_cast<uint8_t>(len);
     memcpy(f.bytes, data, len);
-    xQueueSend(frames, &f, 0);
+    pushFrame(f);
 }
+#if defined(ESP8266)
+void onReceive8266(uint8_t* mac, uint8_t* data, uint8_t len) { onReceive(mac, data, len); }
+#endif
 
 void sendRaw(const void* data, size_t len) {
+#if defined(ESP8266)
+    esp_now_send(const_cast<uint8_t*>(kBroadcast), static_cast<uint8_t*>(const_cast<void*>(data)), len);
+#else
     esp_now_send(kBroadcast, static_cast<const uint8_t*>(data), len);
+#endif
 }
 
 Neighbor* findNeighbor(uint8_t id, bool create) {
@@ -289,6 +336,11 @@ void sendAck(uint16_t id, uint8_t result, uint16_t attempt, const Data& cause) {
     forward(a);
 }
 
+#if LASER
+// Лазер можно разрешать и держать разрешённым, только пока страница шлёт сигнал и шлюз на связи.
+bool laserLinkOk(uint32_t now) { return ap::hbFresh(now) && state != kFailsafe && state != kNoGw; }
+#endif
+
 uint8_t execute(const Data& d) {
     switch (d.op) {
     case kGoto:
@@ -298,6 +350,12 @@ uint8_t execute(const Data& d) {
         setState(kMoving);
         return kOk;
     case kFire:
+#if LASER
+        // x — мощность %, y — длительность мс. После ESTOP — только после RESUME.
+        if (state == kEstopped) return kRejected;
+        return lz::fire(static_cast<unsigned>(d.x), static_cast<unsigned>(d.y), laserLinkOk(millis()), millis())
+                   ? kOk : kRejected;
+#endif
         if (SCOUT || state != kHold) return kRejected;      // стреляем только зависнув в точке
         ++shots;
         Serial.printf("FIRE shot=%u at %d,%d\n", shots, static_cast<int>(pos_x), static_cast<int>(pos_y));
@@ -307,7 +365,13 @@ uint8_t execute(const Data& d) {
     case kHoverCmd: return ap::hover(millis()) ? kOk : kRejected;
     case kLandCmd: return ap::land(millis()) ? kOk : kRejected;
     case kArm: return ap::arm(millis()) ? kOk : kRejected;
-    case kDisarm: ap::disarm("command"); return kOk;
+    case kDisarm: ap::disarm("command", ap::kDrCommand); return kOk;
+#if LASER
+    case kLaserOn:
+        if (state == kEstopped) return kRejected;
+        return lz::enable(laserLinkOk(millis())) ? kOk : kRejected;
+    case kLaserOff: lz::safe("command"); return kOk;
+#endif
     case kNudge: {
         int16_t yaw; memcpy(&yaw, d.cpath, 2);      // рысканье передаём в cpath (в CMD он не используется)
         return ap::nudge(d.x, d.y, yaw, d.batt_mv, millis()) ? kOk : kRejected;
@@ -378,14 +442,23 @@ void sendFcTelem(uint32_t now) {
     t.id = ++telem_seq; t.op = state;
     t.x = fc::tm.roll; t.y = fc::tm.pitch; t.extra = static_cast<uint16_t>(fc::tm.yaw);
     t.batt_mv = fc::tm.vbat_mv;
-    // флаги: 1 armed, 2 связь с FC, 4 ALTHOLD, 8 Мак просит арм, 16 станция на связи (HB), 32 газ на земле
+    // флаги: 1 armed, 2 связь с FC, 4 ALTHOLD, 8 Мак просит арм, 16 станция на связи (HB), 32 газ на земле,
+    //        64 на дроне есть лазер, 128 лазер разрешён
     t.cpath[0] = (fc::tm.armed ? 1 : 0) | (fc::alive(now) ? 2 : 0) | (fc::overrideSwitchOn() ? 4 : 0) |
                  (ap::want_arm ? 8 : 0) | (ap::hbFresh(now) ? 16 : 0) | (ap::hb_gas ? 32 : 0);
+#if LASER
+    t.cpath[0] |= 64 | (lz::enabled ? 128 : 0);
+#endif
     t.alt_cm = static_cast<int16_t>(constrain(fc::tm.alt_cm, -32000L, 32000L));
     t.vario_cms = fc::tm.vario_cms;
-    t.ap_phase = ap::phase;
+    // биты 0–3 — фаза, 4–6 — причина последнего дизарма, 7 — газ на земле снят защитой от отрыва
+    t.ap_phase = static_cast<uint8_t>(ap::phase | (ap::disarm_reason & 7) << 4 | (ap::gas_blocked ? 0x80 : 0));
     t.motor_avg = fc::tm.motor_avg;
     t.hover_motor = ap::hoverMotor();
+    t.baro_cm = fc::tm.baro_cm;
+    t.baro_temp = fc::tm.baro_temp;
+    t.acc_z = fc::tm.acc[2];
+    t.gas_level = ap::hb_gas;
     t.cpath[1] = static_cast<uint8_t>(fc::tm.rssi > 1023 ? 100 : fc::tm.rssi * 100 / 1023);
     memcpy(&t.cpath[2], &fc::tm.arming_disable, 4);
     for (const auto& n : neighbors)
@@ -433,7 +506,7 @@ void gatewayData(Data d) {
                       d.alt_cm, d.vario_cms, d.ap_phase);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
         printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ',');
-        Serial.printf(" %u %u\n", d.motor_avg, d.hover_motor);
+        Serial.printf(" %u %u %d %d %d %u\n", d.motor_avg, d.hover_motor, d.baro_cm, d.baro_temp, d.acc_z, d.gas_level);
     } else if (d.kind == kAck) {
         Serial.printf("ACK %02X %u %s %u %u ", d.src, d.id, d.op == kOk ? "OK" : "REJECTED", d.extra, d.hops);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
@@ -459,7 +532,10 @@ void handleFlood(Data d) {
     if (state != kEstopped) { Serial.printf("ESTOP %u received (hops=%u)\n", d.id, d.hops); setState(kEstopped); }
 #if SCOUT
     if (!fc::block_wanted) fc::estop();             // настоящий дрон: дизарм через Betaflight
-    ap::disarm("ESTOP");
+    ap::disarm("ESTOP", ap::kDrEstop);
+#endif
+#if LASER
+    lz::safe("ESTOP");
 #endif
     sendAck(d.id, kOk, static_cast<uint16_t>(0x100 | d.op), d);                    // 0x100 — признак ответа на ESTOP
 }
@@ -481,7 +557,7 @@ void handleCommand(const String& line, uint32_t now) {
     unsigned id = 0, dst = 0, op = 0, attempt = 0;
     int x = 0, y = 0;
     if (line == "GW") {
-        if (!is_gw) { is_gw = true; gw = me; state = kNoGw; range_ver = static_cast<uint8_t>(esp_random()); }
+        if (!is_gw) { is_gw = true; gw = me; state = kNoGw; range_ver = static_cast<uint8_t>(hwRandom()); }
         Serial.printf("OK GW %02X\n", me);
     } else if (sscanf(line.c_str(), "CMD %x %u %u %d %d", &dst, &id, &op, &x, &y) == 5 && is_gw) {
         int dur = 0, yaw = 0;                       // необязательные: длительность (мс) и рысканье для NUDGE
@@ -530,11 +606,27 @@ void handleCommand(const String& line, uint32_t now) {
 }
 
 void setup() {
+#if LASER
+    lz::begin();                                    // выход лазера (D5) — в LOW с первой строчки
+#endif
     pinMode(LED_PIN, OUTPUT);
     led(false);
     Serial.begin(115200);
-    frames = xQueueCreate(32, sizeof(Frame));
 
+#if defined(ESP8266)
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    wifi_set_channel(kChannel);
+    if (esp_now_init() != 0) {
+        Serial.println("ERR ESP-NOW INIT");
+        return;
+    }
+    esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
+    esp_now_register_recv_cb(onReceive8266);
+    esp_now_add_peer(const_cast<uint8_t*>(kBroadcast), ESP_NOW_ROLE_COMBO, kChannel, nullptr, 0);
+#else
+    frames = xQueueCreate(32, sizeof(Frame));
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
     esp_wifi_set_channel(kChannel, WIFI_SECOND_CHAN_NONE);
@@ -546,6 +638,7 @@ void setup() {
     esp_now_peer_info_t peer = {};
     memcpy(peer.peer_addr, kBroadcast, 6);
     esp_now_add_peer(&peer);
+#endif
 
     uint8_t mac[6];
     WiFi.macAddress(mac);
@@ -553,10 +646,13 @@ void setup() {
     Serial.printf("READY MESH-LAB-04 NODE %02X CH %u%s\n", me, kChannel, SCOUT ? " SCOUT" : "");
 #if SCOUT
     fc::begin();
+#if !defined(ESP8266)
     // Сторожевой таймер: если loop() завис дольше 2 с — перезагрузка. После старта ESP сразу шлёт
     // нейтральные стики, а Betaflight 2026.6 и без нас вернёт каналы пульту через 300 мс тишины.
+    // ESP8266: свой программный сторожевой таймер (~3 с) включён всегда.
     esp_task_wdt_init(2, true);
     esp_task_wdt_add(nullptr);
+#endif
 #endif
 }
 
@@ -566,7 +662,7 @@ void loop() {
     const uint32_t now = millis();
 
     Frame f;
-    while (xQueueReceive(frames, &f, 0) == pdTRUE) {
+    while (popFrame(f)) {
         if (blocked[f.from]) continue;
         if (f.bytes[1] == kHello && f.len == sizeof(Hello)) {
             Hello h; memcpy(&h, f.bytes, sizeof(h));
@@ -585,14 +681,19 @@ void loop() {
     if (now - last_hello >= kHelloPeriodMs) { last_hello = now; sendHello(now); }
     if (!is_gw && now - last_tick >= 20) { droneTick(now, now - last_tick); last_tick = now; }
 #if SCOUT
+#if !defined(ESP8266)
     esp_task_wdt_reset();
+#endif
     fc::poll(now);
     static uint32_t last_ap = 0;
     if (now - last_ap >= 20) {
         last_ap = now;
-        ap::tick(now, gw && findRoute(table, gw));
+        ap::tick(millis(), gw && findRoute(table, gw));   // свежее время: команды и HB этого прохода уже со своими метками
     }
     fc::sendRc(now);
+#if LASER
+    lz::tick(millis(), laserLinkOk(millis()));
+#endif
     static uint8_t last_phase = 255;
     if (ap::phase != last_phase) { last_phase = ap::phase; sendTelem(); }   // смену фазы сообщаем сразу
     static uint32_t last_fc_log = 0;
