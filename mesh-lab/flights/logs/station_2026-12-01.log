@@ -1,0 +1,251 @@
+Станция: http://localhost:8765  (Ctrl+C — выход)
+   0.03s  GW: ets Jul 29 2019 12:21:46
+   0.04s  GW: rst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)
+   0.04s  GW: configsip: 0, SPIWP:0xee
+   0.04s  GW: clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+   0.05s  GW: mode:DIO, clock div:2
+   0.05s  GW: load:0x3fff0030,len:1184
+   0.05s  GW: load:0x40078000,len:13232
+   0.05s  GW: load:0x40080400,len:3028
+   0.06s  GW: entry 0x400805e4
+   0.69s  GW: READY MESH-LAB-04 NODE 78 CH 1
+   0.87s  GW: ROUTE 02: NONE -> direct
+   1.04s  GATEWAY READY: OK GW 78
+   1.37s  NEW SCOUT 02 (настоящий дрон)
+  28.91s  DRONE 02 ONLINE -> DEGRADED
+  28.92s  DRONE 02 DEGRADED -> ONLINE
+  73.29s  GW: ROUTE 02: direct -> NONE
+  73.67s  DRONE 02 ONLINE -> DEGRADED
+  75.49s  DRONE 02 DEGRADED -> LOST
+ 519.44s  GW: ROUTE 02: NONE -> direct
+ 519.54s  DRONE 02 LOST -> ONLINE
+ 521.32s  SCOUT 02 фаза OFF -> GROUND (высота 0 см)
+ 521.32s  SCOUT 02 связь с полётным контроллером: есть
+ 567.61s  SCOUT 02 сигнал «станция на связи»: есть
+ 574.57s  >>> laser_on -> 02 (cmd 1)
+ 574.58s  ACK 02 cmd 1 laser_on: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 574.63s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+ 576.66s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 2)
+ 576.68s  ACK 02 cmd 2 ОГОНЬ 1% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+ 581.28s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 3)
+ 581.30s  ACK 02 cmd 3 ОГОНЬ 1% 1000 мс: OK in 18 ms, try 1, hops 1  [78>02 | 02>78]
+ 597.81s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 4)
+ 597.83s  ACK 02 cmd 4 ОГОНЬ 1% 1000 мс: OK in 17 ms, try 1, hops 1  [78>02 | 02>78]
+ 697.53s  >>> ОГОНЬ 10% 1000 мс -> 02 (cmd 5)
+ 697.54s  ACK 02 cmd 5 ОГОНЬ 10% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 703.43s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 6)
+ 703.44s  ACK 02 cmd 6 ОГОНЬ 1% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 724.35s  >>> laser_on -> 02 (cmd 7)
+ 724.36s  ACK 02 cmd 7 laser_on: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 726.25s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 8)
+ 726.26s  ACK 02 cmd 8 ОГОНЬ 1% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 728.95s  >>> ОГОНЬ 1% 100 мс -> 02 (cmd 9)
+ 728.96s  ACK 02 cmd 9 ОГОНЬ 1% 100 мс: OK in 12 ms, try 1, hops 1  [78>02 | 02>78]
+ 736.25s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 10)
+ 736.26s  ACK 02 cmd 10 ОГОНЬ 1% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 739.36s  >>> ОГОНЬ 10% 1000 мс -> 02 (cmd 11)
+ 739.37s  ACK 02 cmd 11 ОГОНЬ 10% 1000 мс: OK in 11 ms, try 1, hops 1  [78>02 | 02>78]
+ 741.20s  >>> ОГОНЬ 30% 1000 мс -> 02 (cmd 12)
+ 741.21s  ACK 02 cmd 12 ОГОНЬ 30% 1000 мс: REJECTED in 13 ms, try 1, hops 1  [78>02 | 02>78]
+ 744.90s  >>> ОГОНЬ 30% 1000 мс -> 02 (cmd 13)
+ 744.91s  ACK 02 cmd 13 ОГОНЬ 30% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+ 836.62s  GW: ROUTE 02: direct -> NONE
+ 836.83s  DRONE 02 ONLINE -> DEGRADED
+ 838.63s  DRONE 02 DEGRADED -> LOST
+ 853.70s  GW: ROUTE 02: NONE -> direct
+ 853.79s  SCOUT 02 фаза GROUND -> OFF (высота 0 см)
+ 853.79s  SCOUT 02 сигнал «станция на связи»: НЕТ (мёртвый выключатель)
+ 853.79s  SCOUT 02 ЛАЗЕР: запрещён
+ 853.79s  SCOUT 02 связь с полётным контроллером: НЕТ
+ 853.79s  DRONE 02 LOST -> ONLINE
+ 854.30s  SCOUT 02 сигнал «станция на связи»: есть
+ 929.18s  GW: ROUTE 02: direct -> NONE
+ 929.40s  DRONE 02 ONLINE -> DEGRADED
+ 931.18s  DRONE 02 DEGRADED -> LOST
+ 952.71s  GW: ROUTE 02: NONE -> direct
+ 952.82s  DRONE 02 LOST -> ONLINE
+1133.88s  GW: ROUTE 02: direct -> NONE
+1134.28s  DRONE 02 ONLINE -> DEGRADED
+1136.06s  DRONE 02 DEGRADED -> LOST
+1161.69s  GW: ROUTE 02: NONE -> direct
+1161.79s  DRONE 02 LOST -> ONLINE
+1163.58s  SCOUT 02 фаза OFF -> GROUND (высота 0 см)
+1163.58s  SCOUT 02 связь с полётным контроллером: есть
+1178.17s  >>> laser_on -> 02 (cmd 14)
+1178.19s  ACK 02 cmd 14 laser_on: OK in 12 ms, try 1, hops 1  [78>02 | 02>78]
+1178.30s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+1178.86s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 15)
+1178.87s  ACK 02 cmd 15 ОГОНЬ 1% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1188.59s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 16)
+1188.61s  ACK 02 cmd 16 ОГОНЬ 100% 1000 мс: OK in 16 ms, try 1, hops 1  [78>02 | 02>78]
+1189.99s  >>> laser_off -> 02 (cmd 17)
+1190.00s  ACK 02 cmd 17 laser_off: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1190.34s  SCOUT 02 ЛАЗЕР: запрещён
+1199.34s  >>> laser_on -> 02 (cmd 18)
+1199.35s  ACK 02 cmd 18 laser_on: OK in 12 ms, try 1, hops 1  [78>02 | 02>78]
+1199.85s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+1202.01s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 19)
+1202.02s  ACK 02 cmd 19 ОГОНЬ 100% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1205.09s  >>> laser_off -> 02 (cmd 20)
+1205.11s  ACK 02 cmd 20 laser_off: OK in 17 ms, try 1, hops 1  [78>02 | 02>78]
+1205.36s  SCOUT 02 ЛАЗЕР: запрещён
+1207.61s  >>> laser_off -> 02 (cmd 21)
+1207.62s  ACK 02 cmd 21 laser_off: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1347.28s  >>> laser_on -> 02 (cmd 22)
+1347.29s  ACK 02 cmd 22 laser_on: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1347.53s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+1350.27s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 23)
+1350.29s  ACK 02 cmd 23 ОГОНЬ 100% 1000 мс: OK in 17 ms, try 1, hops 1  [78>02 | 02>78]
+1354.34s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 24)
+1354.35s  ACK 02 cmd 24 ОГОНЬ 1% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1354.92s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 25)
+1354.93s  ACK 02 cmd 25 ОГОНЬ 1% 1000 мс: REJECTED in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1355.17s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 26)
+1355.19s  ACK 02 cmd 26 ОГОНЬ 1% 1000 мс: REJECTED in 15 ms, try 1, hops 1  [78>02 | 02>78]
+1373.88s  GW: ROUTE 02: direct -> NONE
+1374.30s  DRONE 02 ONLINE -> DEGRADED
+1376.10s  DRONE 02 DEGRADED -> LOST
+1745.91s  GW: ROUTE 02: NONE -> direct
+1746.01s  SCOUT 02 фаза GROUND -> OFF (высота 0 см)
+1746.01s  SCOUT 02 сигнал «станция на связи»: НЕТ (мёртвый выключатель)
+1746.01s  SCOUT 02 ЛАЗЕР: запрещён
+1746.01s  SCOUT 02 связь с полётным контроллером: НЕТ
+1746.01s  DRONE 02 LOST -> ONLINE
+1747.80s  SCOUT 02 фаза OFF -> GROUND (высота 0 см)
+1747.80s  SCOUT 02 связь с полётным контроллером: есть
+1771.67s  GW: ROUTE 02: direct -> NONE
+1771.75s  DRONE 02 ONLINE -> DEGRADED
+1773.55s  DRONE 02 DEGRADED -> LOST
+1794.47s  GW: ROUTE 02: NONE -> direct
+1794.58s  SCOUT 02 фаза GROUND -> OFF (высота 0 см)
+1794.58s  SCOUT 02 связь с полётным контроллером: НЕТ
+1794.58s  DRONE 02 LOST -> ONLINE
+1796.36s  SCOUT 02 фаза OFF -> GROUND (высота 0 см)
+1796.36s  SCOUT 02 связь с полётным контроллером: есть
+1799.97s  DRONE 02 ONLINE -> DEGRADED
+1800.02s  DRONE 02 DEGRADED -> ONLINE
+1800.58s  SCOUT 02 сигнал «станция на связи»: есть
+1802.49s  >>> laser_on -> 02 (cmd 27)
+1802.50s  ACK 02 cmd 27 laser_on: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1802.58s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+1803.51s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 28)
+1803.52s  ACK 02 cmd 28 ОГОНЬ 1% 1000 мс: OK in 15 ms, try 1, hops 1  [78>02 | 02>78]
+1805.71s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 29)
+1805.72s  ACK 02 cmd 29 ОГОНЬ 1% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1815.21s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 30)
+1815.23s  ACK 02 cmd 30 ОГОНЬ 1% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1820.09s  >>> laser_off -> 02 (cmd 31)
+1820.11s  ACK 02 cmd 31 laser_off: OK in 21 ms, try 1, hops 1  [78>02 | 02>78]
+1820.61s  SCOUT 02 ЛАЗЕР: запрещён
+1871.18s  >>> laser_on -> 02 (cmd 32)
+1871.20s  ACK 02 cmd 32 laser_on: OK in 16 ms, try 1, hops 1  [78>02 | 02>78]
+1871.68s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+1873.42s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 33)
+1873.44s  ACK 02 cmd 33 ОГОНЬ 1% 1000 мс: OK in 18 ms, try 1, hops 1  [78>02 | 02>78]
+1876.31s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 34)
+1876.32s  ACK 02 cmd 34 ОГОНЬ 100% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+1878.33s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 35)
+1878.34s  ACK 02 cmd 35 ОГОНЬ 100% 1000 мс: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1879.76s  >>> laser_off -> 02 (cmd 36)
+1879.77s  ACK 02 cmd 36 laser_off: OK in 14 ms, try 1, hops 1  [78>02 | 02>78]
+1880.20s  SCOUT 02 ЛАЗЕР: запрещён
+2042.20s  >>> laser_on -> 02 (cmd 37)
+2042.22s  ACK 02 cmd 37 laser_on: OK in 16 ms, try 1, hops 1  [78>02 | 02>78]
+2042.52s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+2043.35s  >>> ОГОНЬ 100% 1000 мс -> 02 (cmd 38)
+2043.37s  ACK 02 cmd 38 ОГОНЬ 100% 1000 мс: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+2086.02s  GW: ROUTE 02: direct -> NONE
+2086.31s  DRONE 02 ONLINE -> DEGRADED
+2088.11s  DRONE 02 DEGRADED -> LOST
+2107.57s  GW: ROUTE 02: NONE -> direct
+2107.67s  SCOUT 02 фаза GROUND -> OFF (высота 0 см)
+2107.67s  SCOUT 02 ЛАЗЕР: запрещён
+2107.67s  SCOUT 02 связь с полётным контроллером: НЕТ
+2107.67s  DRONE 02 LOST -> ONLINE
+2109.46s  SCOUT 02 фаза OFF -> GROUND (высота 0 см)
+2109.46s  SCOUT 02 связь с полётным контроллером: есть
+2118.69s  >>> laser_on -> 02 (cmd 39)
+2118.70s  ACK 02 cmd 39 laser_on: OK in 13 ms, try 1, hops 1  [78>02 | 02>78]
+2119.18s  SCOUT 02 ЛАЗЕР: РАЗРЕШЁН
+2121.49s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 40)
+2121.81s  ACK 02 cmd 40 ОГОНЬ 1% 1000 мс: OK in 319 ms, try 2, hops 1  [78>02 | 02>78]
+2122.91s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 41)
+2123.22s  ACK 02 cmd 41 ОГОНЬ 1% 1000 мс: REJECTED in 317 ms, try 2, hops 1  [78>02 | 02>78]
+2124.67s  >>> ОГОНЬ 1% 1000 мс -> 02 (cmd 42)
+2124.68s  ACK 02 cmd 42 ОГОНЬ 1% 1000 мс: OK in 11 ms, try 1, hops 1  [78>02 | 02>78]
+2128.12s  GW: ROUTE 02: direct -> NONE
+2128.41s  DRONE 02 ONLINE -> DEGRADED
+2130.21s  DRONE 02 DEGRADED -> LOST
+2249.76s  GW: ROUTE 02: NONE -> direct
+2249.86s  SCOUT 02 фаза GROUND -> OFF (высота 0 см)
+2249.86s  SCOUT 02 ЛАЗЕР: запрещён
+2249.86s  SCOUT 02 связь с полётным контроллером: НЕТ
+2249.86s  DRONE 02 LOST -> ONLINE
+2296.52s  GW: ROUTE 02: direct -> NONE
+2297.12s  DRONE 02 ONLINE -> DEGRADED
+2298.93s  DRONE 02 DEGRADED -> LOST
+2320.11s  GW: ROUTE 02: NONE -> direct
+2320.22s  DRONE 02 LOST -> ONLINE
+2324.95s  GW: ROUTE 02: direct -> NONE
+2325.15s  GW: ROUTE 02: NONE -> direct
+2342.07s  GW: ROUTE 02: direct -> NONE
+2342.27s  GW: ROUTE 02: NONE -> direct
+2448.51s  SCOUT 02 сигнал «станция на связи»: НЕТ (мёртвый выключатель)
+2583.53s  GW: ROUTE 02: direct -> NONE
+2583.73s  GW: ROUTE 02: NONE -> direct
+2586.72s  GW: ROUTE 02: direct -> NONE
+2586.94s  DRONE 02 ONLINE -> DEGRADED
+2588.74s  DRONE 02 DEGRADED -> LOST
+2610.24s  GW: ROUTE 02: NONE -> direct
+2610.34s  DRONE 02 LOST -> ONLINE
+2610.87s  GW: ROUTE 02: direct -> NONE
+2611.07s  GW: ROUTE 02: NONE -> direct
+2741.33s  GW: ROUTE 02: direct -> NONE
+2741.52s  GW: ROUTE 02: NONE -> direct
+2745.94s  GW: ROUTE 02: direct -> NONE
+2746.14s  GW: ROUTE 02: NONE -> direct
+2747.14s  GW: ROUTE 02: direct -> NONE
+2747.54s  GW: ROUTE 02: NONE -> direct
+2817.82s  GW: ROUTE 02: direct -> NONE
+2818.23s  DRONE 02 ONLINE -> DEGRADED
+2820.03s  DRONE 02 DEGRADED -> LOST
+2841.62s  GW: ROUTE 02: NONE -> direct
+2841.72s  DRONE 02 LOST -> ONLINE
+3032.67s  DRONE 02 ONLINE -> DEGRADED
+3032.86s  DRONE 02 DEGRADED -> ONLINE
+3283.02s  GW: ROUTE 02: direct -> NONE
+3283.21s  GW: ROUTE 02: NONE -> direct
+3290.23s  GW: ROUTE 02: direct -> NONE
+3290.43s  GW: ROUTE 02: NONE -> direct
+3314.87s  GW: ROUTE 02: direct -> NONE
+3315.07s  GW: ROUTE 02: NONE -> direct
+3605.09s  GW: ROUTE 02: direct -> NONE
+3605.29s  GW: ROUTE 02: NONE -> direct
+3623.73s  GW: ROUTE 02: direct -> NONE
+3623.93s  GW: ROUTE 02: NONE -> direct
+3713.32s  GW: ROUTE 02: direct -> NONE
+3713.52s  GW: ROUTE 02: NONE -> direct
+3742.17s  GW: ROUTE 02: direct -> NONE
+3742.37s  GW: ROUTE 02: NONE -> direct
+3985.36s  GW: ROUTE 02: direct -> NONE
+3985.75s  GW: ROUTE 02: NONE -> direct
+4029.19s  GW: ROUTE 02: direct -> NONE
+4029.39s  GW: ROUTE 02: NONE -> direct
+4031.52s  GW: ROUTE 02: direct -> NONE
+4031.61s  DRONE 02 ONLINE -> DEGRADED
+4033.42s  DRONE 02 DEGRADED -> LOST
+4055.01s  GW: ROUTE 02: NONE -> direct
+4055.62s  DRONE 02 LOST -> ONLINE
+4123.58s  GW: ROUTE 02: direct -> NONE
+4123.98s  GW: ROUTE 02: NONE -> direct
+4255.10s  GW: ROUTE 02: direct -> NONE
+4255.30s  GW: ROUTE 02: NONE -> direct
+4285.72s  GW: ROUTE 02: direct -> NONE
+4285.93s  GW: ROUTE 02: NONE -> direct
+4394.09s  GW: ROUTE 02: direct -> NONE
+4394.29s  GW: ROUTE 02: NONE -> direct
+4649.45s  GW: ROUTE 02: direct -> NONE
+4649.65s  GW: ROUTE 02: NONE -> direct
+4924.84s  GW: ROUTE 02: direct -> NONE
+4925.04s  GW: ROUTE 02: NONE -> direct
+5177.65s  ERR USB шлюза пропал (port lost: SerialException: read failed: [Errno 6] Device not configured; порт в системе: НЕТ); переподключаемся…

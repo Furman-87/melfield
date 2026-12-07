@@ -126,6 +126,15 @@ def serial_loop(st, port_name):
             time.sleep(1)
 
 
+def run_bench(sim, n_lasers, n_plants):
+    try:
+        result = stand.benchmark(n_lasers, n_plants, runs=40)
+    except Exception as e:                       # noqa: BLE001 — показать на странице, а не уронить станцию
+        result = {"running": False, "error": str(e), "rows": [], "n_lasers": n_lasers, "n_plants": n_plants, "runs": 0}
+    with lock:
+        sim.bench = result
+
+
 def stand_loop(sim):
     """Симуляция стенда (stand.py) — 10 шагов в секунду, под тем же замком, что и станция."""
     last = time.time()
@@ -179,7 +188,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(400, "bad request", "text/plain")
         if not cmd.isprintable():
             return self.reply(400, "bad request", "text/plain")
-        if self.path == "/api/stand":               # симуляции шлюз не нужен — выполняем сразу
+        if self.path == "/api/stand" and cmd == "bench":   # сравнение алгоритмов — в фоне, без замка
+            with lock:
+                if not (self.sim.bench and self.sim.bench.get("running")):
+                    self.sim.bench = {"running": True}
+                    args = (self.sim.n_lasers, len(self.sim.plants))
+                    threading.Thread(target=run_bench, args=(self.sim, *args), daemon=True).start()
+        elif self.path == "/api/stand":             # симуляции шлюз не нужен — выполняем сразу
             with lock:
                 self.sim.command(cmd.split())
         else:

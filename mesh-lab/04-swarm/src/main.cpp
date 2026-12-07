@@ -72,7 +72,7 @@ const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 enum : uint8_t { kHello = 1, kData = 2 };
 enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
 enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
-                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11 };
+                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12 };
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -339,6 +339,15 @@ void sendAck(uint16_t id, uint8_t result, uint16_t attempt, const Data& cause) {
 #if LASER
 // Лазер можно разрешать и держать разрешённым, только пока страница шлёт сигнал и шлюз на связи.
 bool laserLinkOk(uint32_t now) { return ap::hbFresh(now) && state != kFailsafe && state != kNoGw; }
+// Блокировки выстрела (интерлок): nullptr — можно, иначе причина. Подробности — laser_link.h.
+constexpr int16_t kLaserMaxTilt = 120;              // 12° в единицах MSP_ATTITUDE (0,1°)
+const char* laserInterlock(uint32_t now) {
+    if (!fc::alive(now)) return "no FC link";
+    if (!fc::tm.armed) return nullptr;              // на столе, моторы стоят
+    if (ap::phase != ap::kHover) return "armed and not hovering";
+    if (abs(fc::tm.roll) > kLaserMaxTilt || abs(fc::tm.pitch) > kLaserMaxTilt) return "tilt > 12 deg";
+    return nullptr;
+}
 #endif
 
 uint8_t execute(const Data& d) {
@@ -353,7 +362,8 @@ uint8_t execute(const Data& d) {
 #if LASER
         // x — мощность %, y — длительность мс. После ESTOP — только после RESUME.
         if (state == kEstopped) return kRejected;
-        return lz::fire(static_cast<unsigned>(d.x), static_cast<unsigned>(d.y), laserLinkOk(millis()), millis())
+        return lz::fire(static_cast<unsigned>(d.x), static_cast<unsigned>(d.y), laserLinkOk(millis()),
+                        laserInterlock(millis()), millis())
                    ? kOk : kRejected;
 #endif
         if (SCOUT || state != kHold) return kRejected;      // стреляем только зависнув в точке
@@ -365,6 +375,8 @@ uint8_t execute(const Data& d) {
     case kHoverCmd: return ap::hover(millis()) ? kOk : kRejected;
     case kLandCmd: return ap::land(millis()) ? kOk : kRejected;
     case kArm: return ap::arm(millis()) ? kOk : kRejected;
+    case kSetHover:                                 // x — новое ap_hover_throttle; только без арма
+        return (ap::phase == ap::kGround || ap::phase == ap::kOff) && fc::setHover(static_cast<uint16_t>(d.x)) ? kOk : kRejected;
     case kDisarm: ap::disarm("command", ap::kDrCommand); return kOk;
 #if LASER
     case kLaserOn:
@@ -591,6 +603,39 @@ void handleCommand(const String& line, uint32_t now) {
         blocked[id] = false;
         Serial.printf("OK UNBLOCK %02X\n", id);
         recompute(now);
+#if LASER
+    } else if (line == "PINTEST1") {
+        // То же на D1 (GPIO5): проверить, не ослаб ли сам вывод D5 (синий провод переставить на D1).
+        if (fc::alive(now) || lz::active) {
+            Serial.println("PINTEST1 refused: FC is on (battery connected?)");
+        } else {
+            pinMode(5, OUTPUT);
+            digitalWrite(5, HIGH);
+            delay(50);
+            Serial.printf("PINTEST1 D1 direct HIGH 300 ms, after 50 ms: pin=%d\n", digitalRead(5));
+            delay(250);
+            digitalWrite(5, LOW);
+            pinMode(5, INPUT);
+            Serial.println("PINTEST1 done");
+        }
+    } else if (line == "PINTEST") {
+        // Проверка выхода D5 без лазера (2026-12-01): 300 мс HIGH (100 %), только по USB и только когда полётника
+        // нет на связи (батарея дрона отключена — значит, и питания лазера от неё нет). Мерить D5–G мультиметром.
+        if (fc::alive(now) || lz::active) {
+            Serial.println("PINTEST refused: FC is on (battery connected?)");
+        } else {
+            // 2026-12-01: генератор ШИМ дал «pin=0» и выстрела не было — теперь D5 напрямую, с чтением посреди импульса.
+            digitalWrite(laser_control::output_pin, HIGH);
+            delay(50);
+            // GPE — вывод настроен на выход, GPO — что ESP пытается выдать, GPI — что реально на ножке.
+            Serial.printf("PINTEST D5 direct HIGH 300 ms, after 50 ms: out_enabled=%d drive=%d pin=%d\n",
+                          (GPE >> laser_control::output_pin) & 1, (GPO >> laser_control::output_pin) & 1,
+                          digitalRead(laser_control::output_pin));
+            delay(250);
+            laser_control::stopOutput();
+            Serial.printf("PINTEST done, pin=%d\n", digitalRead(laser_control::output_pin));
+        }
+#endif
     } else if (line == "ROUTES") {
         Serial.printf("NODE %02X %s neighbors:", me, is_gw ? "GW" : kStateName[state]);
         for (const auto& n : neighbors)
@@ -692,7 +737,7 @@ void loop() {
     }
     fc::sendRc(now);
 #if LASER
-    lz::tick(millis(), laserLinkOk(millis()));
+    lz::tick(millis(), laserLinkOk(millis()), laserInterlock(millis()));
 #endif
     static uint8_t last_phase = 255;
     if (ap::phase != last_phase) { last_phase = ap::phase; sendTelem(); }   // смену фазы сообщаем сразу

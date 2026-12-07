@@ -15,6 +15,7 @@
   nudge <id> <forward|back|left|right|yawl|yawr> [мс] [сила]   короткий наклон/поворот
   Лазерный дрон:
   laser_on <id> / laser_off <id>   разрешить / запретить лазер (запрет — и при потере связи со страницей)
+  set_hover <id> <1100..1700>     записать ap_hover_throttle в полётник (без арма; по мешу)
   fire <id> <мощность %> <мс>      один выстрел (только если лазер разрешён; до 1000 мс)
   table               напечатать реестр
 """
@@ -33,8 +34,8 @@ LOSS_DEGRADED = 0.2
 CMD_RETRY_S, CMD_TRIES = 0.3, 4
 ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
 OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7, "arm": 8, "disarm": 9,
-       "laser_on": 10, "laser_off": 11}
-AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL"]   # SPOOL — раскрутка до газа зависания перед ВЗЛЁТОМ
+       "laser_on": 10, "laser_off": 11, "set_hover": 12}
+AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB"]   # SPOOL — раскрутка до газа зависания перед ВЗЛЁТОМ
 # причина последнего дизарма (старшие 4 бита фазы в телеметрии; 0 — не было с момента арма)
 DISARM_REASONS = ["", "команда со страницы", "мёртвый выключатель (нет сигнала со страницы 0,7 с)", "ESTOP",
                   "посадка", "оценка высоты сошла с ума", "Betaflight выключился сам"]
@@ -322,6 +323,12 @@ class Station:
             self.start_cmd(w[1], op, r * force, pt * force, ms, yw * force * 2, what=f"nudge {w[2]} {ms}мс")
         elif op in ("fire", "laser_on") and len(w) >= 2 and w[1] == "all":
             log(f"ERR {op} — только для одного дрона, не all")
+        elif op == "set_hover" and len(w) >= 3:
+            v = int(w[2])
+            if not 1100 <= v <= 1700:
+                log("ERR set_hover: значение 1100..1700")
+            else:
+                self.start_cmd(w[1], op, v, 0, what=f"ЗАПИСАТЬ ap_hover_throttle = {v}")
         elif op == "fire" and len(w) >= 4:
             power, ms = int(w[2]), int(w[3])
             self.start_cmd(w[1], op, power, ms, what=f"ОГОНЬ {power}% {ms} мс")

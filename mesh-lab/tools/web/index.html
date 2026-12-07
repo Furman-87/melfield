@@ -469,6 +469,9 @@ function pilotPanel(d) {
     btn("АРМ", "go", () => send(`arm ${d.id}`), fc.armed || !fc.hb || !fc.link || (fc.disable || []).includes("MSP")),
     btn("ДИЗАРМ", "land big-stop", () => { gasHeld = null; send(`disarm ${d.id}`); }, false),
     gasBtn, liftBtn,
+    // Записать в полётник газ зависания, который станция посчитала по тесту отрыва или висению (по мешу, без провода).
+    btn(fc.hover_thr ? `ЗАПИСАТЬ ГАЗ ЗАВИСАНИЯ ${fc.hover_thr}` : "ЗАПИСАТЬ ГАЗ ЗАВИСАНИЯ (ещё не мерили)", "",
+      () => send(`set_hover ${d.id} ${fc.hover_thr}`), !(fc.link && !fc.armed && fc.hover_thr >= 1100 && fc.hover_thr <= 1700)),
   );
   box.append(ground);
   box.append(seg("газ на земле (дрон привязан!)", "gas", [1, 2, 3, 4], (v) => `${GAS_PCT[v]}%`));
@@ -487,8 +490,8 @@ function pilotPanel(d) {
   const big = document.createElement("div"); big.className = "big";
   big.append(
     btn(`ВЗЛЁТ ${ctl.height / 100} м`, "go", () => send(`takeoff ${d.id} ${ctl.height}`), !ready || !(phase === "GROUND" || phase === "HOVER")),
-    btn("ВИСЕТЬ", "", () => send(`hover ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "LAND")),
-    btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "SPOOL")),
+    btn("ВИСЕТЬ", "", () => send(`hover ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "CLIMB" || phase === "LAND")),
+    btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "SPOOL" || phase === "CLIMB")),
   );
   const pad = document.createElement("div"); pad.className = "pad";
   const nd = (dir) => () => send(`nudge ${d.id} ${dir} ${ctl.ms} ${ctl.force}`);
@@ -512,7 +515,8 @@ function laserPanel(d) {
   st.innerHTML = "<b></b> <span></span>";
   st.children[0].textContent = fc.laser_on ? "ЛАЗЕР РАЗРЕШЁН" : "Лазер запрещён";
   st.children[0].className = fc.laser_on ? "badc" : "";
-  st.children[1].textContent = fc.laser_on ? "— ОГОНЬ выстрелит сразу. Очки!" : "— сначала «разрешить»";
+  st.children[1].textContent = (fc.laser_on ? "— ОГОНЬ выстрелит сразу. Очки!" : "— сначала «разрешить»")
+    + (fc.armed ? " Заармлен: стреляет только в висении (HOVER) и при наклоне ≤ 12°." : "");
   box.append(st,
     seg("мощность", "lpower", [1, 10, 30, 60, 100], (v) => `${v}%`),
     seg("длительность", "lms", [100, 300, 500, 1000], (v) => `${v / 1000} с`));

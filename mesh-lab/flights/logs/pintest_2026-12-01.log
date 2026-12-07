@@ -1,0 +1,6 @@
+   0.23s  READY MESH-LAB-04 NODE 02 CH 1 SCOUT
+  34.90s  >>> PINTEST
+  34.96s  PINTEST D5 direct HIGH 300 ms, pin after 50 ms=0
+  35.21s  PINTEST done, pin=0
+  36.07s  FC no answers -> trying RX=GPIO13 TX=GPIO12
+  36.09s  FC NO-LINK answers=0 errors=0 armed=0 roll=0.0 pitch=0.0 yaw=0 vbat=0.00V rssi=0 disable=0x0 alt=0cm vario=0 aux3=0 phase=OFF motors=0 hover=0

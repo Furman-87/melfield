@@ -23,8 +23,8 @@
 
 namespace ap {
 
-enum Phase : uint8_t { kGround = 0, kTakeoff, kHover, kNudge, kLand, kOff, kSpool };
-const char* const kPhaseName[] = {"GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL"};
+enum Phase : uint8_t { kGround = 0, kTakeoff, kHover, kNudge, kLand, kOff, kSpool, kClimb };
+const char* const kPhaseName[] = {"GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB"};
 
 // РАСКРУТКА перед ВЗЛЁТОМ с земли (2026-11-30, лазерный дрон). Без неё ALTHOLD включался сразу на земле:
 // с тягой барометр показывал +1 м, Betaflight считал, что уже летит, и 6–7 с держал газ ниже зависания —
@@ -33,7 +33,29 @@ const char* const kPhaseName[] = {"GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND",
 // (сдвиг барометра от потока уже в нём) и только тогда включает ALTHOLD с «вверх».
 constexpr uint16_t kSpoolFromThr = 1100;            // ~10 % — с этого газа начинаем
 constexpr uint32_t kSpoolMs = 800;
-constexpr uint32_t kSpoolHoldMs = 200;
+constexpr uint32_t kSpoolHoldMs = 300;              // за это время — ещё и «1 g» датчика (с вибрацией моторов)
+constexpr uint16_t kSpoolBelowHover = 30;           // раскрутка — до газа чуть НИЖЕ зависания: дрон точно стоит
+
+// ПОДЪЁМ БЕЗ ALTHOLD (2026-12-01). Все попытки 30.11 кончались одинаково: ALTHOLD включался у пола, барометр
+// под тягой показывал +1 м, Betaflight держал газ на грани отрыва, дрон мялся в «подушке» и уходил вбок.
+// В свободном воздухе (ручной полёт 27.11) барометр шумит лишь ±15 см и сдвиг от потока почти постоянный.
+// Поэтому: ANGLE, ALTHOLD выключен, ESP сама ведёт газ по своей оценке скорости из акселерометра
+// (держит ~0,2–0,6 м/с вверх), а на высоте цели включает ALTHOLD — Betaflight берёт текущую высоту за цель,
+// постоянный сдвиг барометра вычитается сам. Ноль высоты (base_alt) — тоже в этот момент: base = baro − h.
+// Оценка: ускорение (каждые 40 мс) интегрируем в скорость и высоту, а барометр (оценка Betaflight,
+// 5 раз в секунду, относительно конца раскрутки — там газ уже почти как на подъёме) медленно подтягивает высоту,
+// скорость и смещение акселерометра. Без барометра ошибка «1 g» в 1 % «поднимала» дрон, стоящий на полу (модель
+// climb_sim, 2026-12-01). Газ — ПИ-регулятор скорости подъёма к kClimbVTarget.
+constexpr float kCfH = 0.15f, kCfV = 0.10f, kCfBias = 0.10f;   // поправки на один замер барометра
+constexpr float kClimbVTarget = 40.0f;              // см/с
+constexpr float kClimbKp = 0.35f;                   // единиц канала на 1 см/с ошибки
+constexpr float kClimbKi = 0.8f;                    // единиц канала в секунду на 1 см/с ошибки
+constexpr uint16_t kClimbMinBelow = 40;             // газ подъёма: не ниже hoverThr − 40...
+constexpr uint16_t kClimbMaxBoost = 90;             // ...и не выше hoverThr + 90 (≈ +9 % газа), +20 на P
+constexpr float kClimbVAbort = 150.0f;              // быстрее — сразу ALTHOLD (он тормозит)
+constexpr float kClimbLeadS = 0.4f;                 // включаем ALTHOLD чуть раньше цели: он ещё протянет вверх
+constexpr uint32_t kClimbTimeoutMs = 6000;
+constexpr float kClimbGroundCm = 30.0f;             // ниже — «ещё на земле»: при отказе просто снимаем газ
 
 constexpr float kDeadband = 0.20f;                  // alt_hold_deadband = 20 на обоих дронах
 // Доля хода стика выше полосы ≈ скорость подъёма в м/с (alt_hold_climb_rate = 10 → 1 м/с на упоре).
@@ -130,9 +152,18 @@ uint32_t fast_since = 0, insane_since = 0;
 int32_t rel() { return fc::tm.alt_cm - base_alt; }  // высота над точкой взлёта
 int16_t nudge_roll = 0, nudge_pitch = 0, nudge_yaw = 0;
 uint32_t nudge_brake_at = 0, nudge_until = 0, phase_since = 0, landed_since = 0, link_lost_since = 0;
+// Оценка ESP на подъёме: высота и скорость из ускорения (без барометра). g_ref — «1 g» на земле при раскрутке.
+float climb_h = 0, climb_v = 0, climb_thr = 0, climb_i = 0, climb_bias = 0, g_ref = 2048;
+int32_t g_sum = 0; uint16_t g_n = 0;
+uint32_t climb_acc_ms = 0, climb_alt_ms = 0, climb_tick_ms = 0, liftoff_thr = 0;
 
 void setPhase(Phase p, uint32_t now) {
     if (p == phase) return;
+    if (phase == kClimb && p != kGround) {          // ушли с подъёма в воздухе: ноль высоты — по оценке ESP
+        base_alt = fc::tm.alt_cm - static_cast<int32_t>(lrintf(climb_h));
+        Serial.printf("AP climb end: h=%.0f cm v=%.0f cm/s thr=%.0f liftoff_thr=%lu base=%ld\n", climb_h, climb_v, climb_thr,
+                      static_cast<unsigned long>(liftoff_thr), static_cast<long>(base_alt));
+    }
     Serial.printf("AP %s -> %s (rel=%ld cm, alt=%ld cm, motors=%u, hover motors=%u n=%lu)\n", kPhaseName[phase], kPhaseName[p],
                   static_cast<long>(fc::tm.alt_cm - base_alt), static_cast<long>(fc::tm.alt_cm), fc::tm.motor_avg, hoverMotor(), static_cast<unsigned long>(hover_n));
     phase = p;
@@ -173,7 +204,8 @@ bool takeoff(int32_t alt_cm, uint32_t now) {
     fast_since = 0;
     if (phase == kGround) {                         // новый полёт: сначала раскрутка, ноль высоты — в её конце
         hover_sum = hover_n = 0;
-        Serial.printf("AP takeoff: spool to hover, then climb to +%ld cm\n", static_cast<long>(target_alt));
+        g_sum = 0; g_n = 0;
+        Serial.printf("AP takeoff: spool, climb without ALTHOLD to +%ld cm, then ALTHOLD\n", static_cast<long>(target_alt));
         setPhase(kSpool, now);
     } else {
         Serial.printf("AP takeoff from hover: base=%ld cm, target=+%ld cm\n", static_cast<long>(base_alt), static_cast<long>(target_alt));
@@ -201,6 +233,7 @@ bool nudge(int16_t roll, int16_t pitch, int16_t yaw, uint16_t ms, uint32_t now) 
 }
 bool land(uint32_t now) {
     if (phase == kSpool) { Serial.println("AP land during spool -> GROUND"); setPhase(kGround, now); return true; }
+    if (phase == kClimb && climb_h < kClimbGroundCm) { Serial.println("AP land during climb (low) -> GROUND"); setPhase(kGround, now); return true; }
     if (!canFly(now) || phase == kGround || phase == kOff) return false;
     setPhase(kLand, now);
     return true;
@@ -209,7 +242,7 @@ bool land(uint32_t now) {
 // Вызывается каждые 20 мс. mesh_ok — есть маршрут до шлюза.
 void tick(uint32_t now, bool mesh_ok) {
     // Мёртвый выключатель: нет сигнала со страницы — дизарм.
-    const bool airborne = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand;
+    const bool airborne = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand || phase == kClimb;
     if (want_arm && !airborne && !hbWithin(now, kDeadmanGroundMs)) disarm("deadman: no heartbeat from station", kDrDeadman);
     // Betaflight дизармился сам (его failsafe, защита от самопроизвольного взлёта и т. п.), а мы всё ещё
     // держим ARM — опускаем тумблер, чтобы повторный арм был только по команде.
@@ -233,6 +266,10 @@ void tick(uint32_t now, bool mesh_ok) {
         // идёт, а взлёт или наклон, прерванный на полпути, только сбивает с толку.
         const uint32_t lost_ms = since(now, link_lost_since);
         // Наклон не прерываем: без торможения дрон укатится. Он сам закончится не позже чем через 2 с.
+        if (lost_ms > kMeshGraceMs && phase == kClimb) {
+            Serial.println("AP link lost during climb");
+            setPhase(climb_h < kClimbGroundCm ? kGround : kHover, now);
+        }
         if (lost_ms > kMeshGraceMs && phase == kTakeoff) {
             Serial.println("AP link lost (mesh/heartbeat) -> HOVER");
             setPhase(kHover, now);
@@ -246,7 +283,7 @@ void tick(uint32_t now, bool mesh_ok) {
     }
 
     // Защита от сумасшедшей оценки высоты — в любой фазе полёта.
-    const bool flying = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand;
+    const bool flying = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand || phase == kClimb;
     if (flying && abs(fc::tm.vario_cms) > kInsaneVarioCms) {
         if (!insane_since) insane_since = now;
         if (since(now, insane_since) > kInsaneHoldMs) {
@@ -277,7 +314,7 @@ void tick(uint32_t now, bool mesh_ok) {
                 const int32_t ax = fc::tm.acc[0], ay = fc::tm.acc[1];
                 const bool bad = fc::tm.acc[2] > (lift ? kLiftDetectAccZ : kLiftAccZ) || ax * ax + ay * ay > kTipAccXY2;
                 gas_suspect = bad ? gas_suspect + 1 : 0;
-                if (gas_suspect >= 2) {
+                if (gas_suspect >= (lift ? 4 : 2)) {        // тест отрыва: 4 замера (160 мс) — 30.11 вибрация давала ложные 2×40 мс
                     gas_blocked = true;
                     Serial.printf("AP ground gas CUT: acc x=%d y=%d z=%d (2048 = 1 g)\n", fc::tm.acc[0], fc::tm.acc[1], fc::tm.acc[2]);
                     if (lift && fc::tm.acc[2] > kLiftDetectAccZ) {         // оторвался (а не завалился): запомнить газ
@@ -311,14 +348,64 @@ void tick(uint32_t now, bool mesh_ok) {
             break;
         }
         const uint32_t t = since(now, phase_since);
-        const uint16_t h = hoverThr();
+        const uint16_t h = hoverThr() - kSpoolBelowHover;
         s.throttle = t >= kSpoolMs ? h : static_cast<uint16_t>(kSpoolFromThr + static_cast<int32_t>(h - kSpoolFromThr) * static_cast<int32_t>(t) / static_cast<int32_t>(kSpoolMs));
+        if (t >= kSpoolMs) {                        // держим: копим «1 g» датчика с вибрацией моторов
+            static uint32_t last_g_ms = 0;
+            if (fc::tm.acc_ms != last_g_ms) { last_g_ms = fc::tm.acc_ms; g_sum += fc::tm.acc[2]; ++g_n; }
+        }
         if (t >= kSpoolMs + kSpoolHoldMs) {
-            base_alt = fc::tm.alt_cm;               // сдвиг барометра от потока уже здесь
-            Serial.printf("AP spool done: base=%ld cm, motors=%u -> TAKEOFF to +%ld cm\n", static_cast<long>(base_alt),
-                          fc::tm.motor_avg, static_cast<long>(target_alt));
-            setPhase(kTakeoff, now);
-            s.throttle = climbThr();
+            g_ref = g_n >= 3 ? static_cast<float>(g_sum) / g_n : 2048.0f;
+            if (g_ref < 1900 || g_ref > 2200) g_ref = 2048.0f;    // стоял не ровно / оторвался — берём паспортное
+            base_alt = fc::tm.alt_cm;               // временно; настоящий ноль — при включении ALTHOLD
+            climb_h = climb_v = climb_bias = 0; climb_thr = climb_i = h; liftoff_thr = 0;
+            climb_acc_ms = fc::tm.acc_ms; climb_alt_ms = fc::tm.alt_ms; climb_tick_ms = now;
+            Serial.printf("AP spool done: motors=%u g_ref=%.0f (n=%u) -> CLIMB to +%ld cm\n", fc::tm.motor_avg, g_ref, g_n,
+                          static_cast<long>(target_alt));
+            setPhase(kClimb, now);
+            s.throttle = h;
+        }
+        break;
+    }
+    case kClimb: {
+        // 1) оценка: ускорение — каждый замер один раз; барометр — мягкая поправка
+        if (fc::tm.acc_ms != climb_acc_ms) {
+            const float dt = min(since(fc::tm.acc_ms, climb_acc_ms), static_cast<uint32_t>(100)) / 1000.0f;
+            climb_acc_ms = fc::tm.acc_ms;
+            const float a = (fc::tm.acc[2] - g_ref) / g_ref * 981.0f - climb_bias;   // см/с²
+            climb_v += a * dt;
+            climb_h += climb_v * dt;
+        }
+        if (fc::tm.alt_ms != climb_alt_ms) {
+            climb_alt_ms = fc::tm.alt_ms;
+            const float e = static_cast<float>(rel()) - climb_h;
+            climb_h += kCfH * e;
+            climb_v += kCfV * e;
+            climb_bias -= kCfBias * e;
+        }
+        if (climb_h <= 0) { climb_h = 0; if (climb_v < 0) climb_v = 0; }   // сквозь пол не уходим
+        // 2) газ: ПИ по скорости подъёма
+        const float dt = min(since(now, climb_tick_ms), static_cast<uint32_t>(100)) / 1000.0f;
+        climb_tick_ms = now;
+        const float err = kClimbVTarget - climb_v;
+        const float lo = static_cast<float>(hoverThr() - kClimbMinBelow), hi = static_cast<float>(hoverThr() + kClimbMaxBoost);
+        climb_i = constrain(climb_i + kClimbKi * err * dt, lo, hi);
+        climb_thr = constrain(climb_i + kClimbKp * err, lo, hi + 20.0f);
+        if (!liftoff_thr && climb_v > 20.0f && climb_h > 10.0f) liftoff_thr = lrintf(climb_i);   // пошёл вверх
+        s.throttle = static_cast<uint16_t>(lrintf(climb_thr));
+        // 3) переходы
+        const bool acc_ok = fc::tm.acc_ms && since(now, fc::tm.acc_ms) < kAccFreshMs;
+        if (!acc_ok) {
+            Serial.println("AP climb: no fresh acc");
+            setPhase(climb_h < kClimbGroundCm ? kGround : kHover, now);
+        } else if (climb_h + max(climb_v, 0.0f) * kClimbLeadS >= target_alt) {
+            setPhase(kHover, now);
+        } else if (climb_v > kClimbVAbort) {
+            Serial.printf("AP climb too fast (%.0f cm/s) -> HOVER\n", climb_v);
+            setPhase(kHover, now);
+        } else if (since(now, phase_since) > kClimbTimeoutMs) {
+            Serial.println("AP climb timeout");
+            setPhase(climb_h < kClimbGroundCm ? kGround : kHover, now);
         }
         break;
     }
@@ -369,7 +456,7 @@ void tick(uint32_t now, bool mesh_ok) {
     }
     s.aux1 = want_arm ? 1800 : 1000;                // ARM
     const bool air = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand;
-    const bool level = air || phase == kSpool;      // ANGLE уже на раскрутке; ALTHOLD — только после неё
+    const bool level = air || phase == kSpool || phase == kClimb;   // ANGLE с раскрутки; ALTHOLD — только после подъёма
     // ANGLE — только в полёте. На земле дрон стоит на ногах и выровняться не может: в ANGLE регулятор
     // копит поправку на любой наклон пола (I до предела за ~7 с, один мотор в потолок, противоположный
     // на холостых — blackbox 2026-11-30). В ACRO он держит только скорость вращения, а она на земле ноль.

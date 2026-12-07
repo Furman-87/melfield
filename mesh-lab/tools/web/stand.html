@@ -81,8 +81,8 @@ th { color: var(--muted); font-weight: 500; }
         <div><span>найдено</span><b id="k-found">0/0</b></div>
         <div><span>попаданий</span><b id="k-hit">0</b></div>
         <div><span>мин. разнос</span><b id="k-sep">—</b></div>
-        <div><span>ожиданий</span><b id="k-holds">0</b></div>
-        <div><span>фаза</span><b id="k-phase">—</b></div>
+        <div><span>ожиданий / отходов</span><b id="k-holds">0</b></div>
+        <div><span>налёт лазерных</span><b id="k-flown">0 м</b></div>
       </div>
       <div class="row">
         <button class="go" id="start">СТАРТ</button>
@@ -92,6 +92,13 @@ th { color: var(--muted); font-weight: 500; }
       <div class="row"><span>растений</span><span class="seg" id="seg-plants"></span></div>
       <div class="row"><span>лазерных дронов</span><span class="seg" id="seg-lasers"></span></div>
       <div class="row"><span>скорость</span><span class="seg" id="seg-speed"></span></div>
+      <div class="row"><span>раздача целей</span><span class="seg" id="seg-assign"></span></div>
+      <div class="row"><span>маршрут</span><button id="t-2opt">2-opt</button>
+        <button id="t-par">параллельно со сканом</button></div>
+      <div class="row"><span>на карте</span><button id="v-plan" class="on">план</button>
+        <button id="v-trail" class="on">пройденный путь</button></div>
+      <p class="note">Раздача и маршрут меняются до старта. «Аукцион» — каждая цель тому, у кого общее время работы
+        выйдет меньше; «2-opt» — распутывает петли в маршруте; «параллельно» — лазерные работают, пока разведчик ещё ищет.</p>
       <div class="row"><span>настоящий лазер</span>
         <button id="real">выкл</button>
         <span class="muted" id="real-info"></span></div>
@@ -99,8 +106,15 @@ th { color: var(--muted); font-weight: 500; }
         Сначала на станции разреши лазер (РАЗРЕШИТЬ ЛАЗЕР), очки на всех, мишень — картон.</p>
     </div>
     <div class="panel" style="margin-top:16px">
+      <h2>Сравнение алгоритмов</h2>
+      <div class="row"><button id="bench">Сравнить на 40 раскладках</button><span class="muted" id="bench-info"></span></div>
+      <div style="overflow-x:auto"><table id="bench-t"></table></div>
+      <p class="note">Те же дроны и число растений, что выбраны выше; одни и те же 40 случайных раскладок для каждого варианта.
+        Время и налёт — среднее; разнос — худший случай из всех прогонов.</p>
+    </div>
+    <div class="panel" style="margin-top:16px">
       <h2>Дроны</h2>
-      <table><thead><tr><th>дрон</th><th>состояние</th><th>цель</th><th>осталось</th><th>выстрелов</th></tr></thead>
+      <table><thead><tr><th>дрон</th><th>состояние</th><th>цель</th><th>осталось</th><th>выстрелов</th><th>налёт</th></tr></thead>
         <tbody id="drones"></tbody></table>
     </div>
     <div class="panel" style="margin-top:16px">
@@ -121,13 +135,18 @@ async function cmd(text) {
   await fetch("/api/stand", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd: text }) });
   poll();
 }
+// Кнопки создаются один раз; при каждом опросе (4 раза в секунду) меняется только подсветка.
+// Раньше они пересоздавались — нажатие, попавшее на пересоздание, терялось.
 function seg(id, values, cur, fmt, send) {
-  const box = $(id); box.replaceChildren();
-  for (const v of values) {
-    const b = document.createElement("button"); b.textContent = fmt(v);
-    if (v === cur) b.className = "on";
-    b.onclick = () => cmd(send(v)); box.append(b);
+  const box = $(id);
+  if (box.children.length !== values.length) {
+    box.replaceChildren();
+    for (const v of values) {
+      const b = document.createElement("button"); b.textContent = fmt(v);
+      b.onclick = () => cmd(send(v)); box.append(b);
+    }
   }
+  values.forEach((v, i) => { box.children[i].className = v === cur ? "on" : ""; });
 }
 const color = (id) => id === "S" ? css("--scout") : css({ L1: "--l1", L2: "--l2", L3: "--l3" }[id]);
 
@@ -162,10 +181,25 @@ function draw() {
   for (const d of S.drones) {                                         // площадки
     g.strokeStyle = color(d.id); g.lineWidth = 2; g.strokeRect(X(d.pad[0]) - 16, Y(d.pad[1]) - 16, 32, 32);
   }
+  for (const d of S.drones) {                                         // пройденный путь и план
+    const col = color(d.id);
+    if (view.trail && d.trail.length > 1) {
+      g.strokeStyle = col; g.lineWidth = 4; g.globalAlpha = 0.28; g.lineJoin = "round";
+      g.beginPath(); g.moveTo(X(d.trail[0][0]), Y(d.trail[0][1]));
+      for (const p of d.trail) g.lineTo(X(p[0]), Y(p[1]));
+      g.lineTo(X(d.x), Y(d.y)); g.stroke(); g.globalAlpha = 1;
+    }
+    if (view.plan && d.plan.length > 1) {
+      g.strokeStyle = col; g.lineWidth = 2; g.setLineDash([12, 8]); g.globalAlpha = 0.85;
+      g.beginPath(); g.moveTo(X(d.plan[0][0]), Y(d.plan[0][1]));
+      for (const p of d.plan) g.lineTo(X(p[0]), Y(p[1]));
+      g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
+    }
+  }
   for (const d of S.drones) {
     const col = color(d.id);
     if (d.leg) {                                                      // забронированный отрезок
-      g.strokeStyle = col; g.lineWidth = 2; g.globalAlpha = 0.5;
+      g.strokeStyle = col; g.lineWidth = 6; g.globalAlpha = 0.5;
       g.beginPath(); g.moveTo(X(d.leg[0][0]), Y(d.leg[0][1])); g.lineTo(X(d.leg[1][0]), Y(d.leg[1][1])); g.stroke();
       g.globalAlpha = 1;
     }
@@ -183,14 +217,22 @@ function draw() {
 
 function render() {
   const phase = S.paused ? "пауза" : (PHASE_RU[S.phase] || S.phase);
-  $("phase").textContent = phase; $("k-phase").textContent = phase;
+  $("phase").textContent = phase;
   $("k-t").textContent = `${Math.round(S.t)} с`;
   $("k-found").textContent = `${S.targets.length}/${S.plants.length}`;
   const hit = S.targets.filter((t) => t.state === "hit").length, miss = S.targets.filter((t) => t.state === "miss").length;
   $("k-hit").textContent = miss ? `${hit} (мимо ${miss})` : `${hit}`;
   $("k-sep").textContent = S.min_sep == null ? "—" : `${S.min_sep} см`;
   $("k-sep").className = S.min_sep == null ? "" : S.min_sep >= S.sep ? "good" : "bad";
-  $("k-holds").textContent = S.holds;
+  $("k-holds").textContent = `${S.holds} / ${S.evades}`;
+  $("k-flown").textContent = `${S.summary.flown} м`;
+  seg("seg-assign", ["strips", "auction"], S.opts.assign, (v) => ({ strips: "полосы", auction: "аукцион" })[v], (v) => `assign ${v}`);
+  $("t-2opt").className = S.opts.two_opt ? "on" : ""; $("t-par").className = S.opts.parallel ? "on" : "";
+  const idle = S.phase === "idle" || S.phase === "done";
+  for (const id of ["t-2opt", "t-par"]) $(id).disabled = !idle;
+  for (const b of $("seg-assign").children) b.disabled = !idle;
+  $("v-plan").className = view.plan ? "on" : ""; $("v-trail").className = view.trail ? "on" : "";
+  renderBench();
   $("start").disabled = !(S.phase === "idle" || S.phase === "done");
   $("pause").textContent = S.paused ? "Продолжить" : "Пауза";
   seg("seg-plants", [5, 8, 15, 25], S.plants.length, (v) => `${v}`, (v) => `plants ${v}`);
@@ -202,7 +244,7 @@ function render() {
   for (const d of S.drones) {
     const tr = document.createElement("tr");
     const st = (STATE_RU[d.state] || d.state) + (d.state === "wait" && d.why ? ` (рядом ${d.why})` : "");
-    for (const v of [d.id, st, d.target ? `#${d.target}` : "—", d.kind === "laser" ? d.left : "—", d.kind === "laser" ? d.shots : "—"]) {
+    for (const v of [d.id, st, d.target ? `#${d.target}` : "—", d.kind === "laser" ? d.left : "—", d.kind === "laser" ? d.shots : "—", `${d.flown} м`]) {
       const td = document.createElement("td"); td.textContent = v; tr.append(td);
     }
     tr.children[0].style.color = color(d.id); tr.children[0].style.fontWeight = 650;
@@ -218,6 +260,34 @@ function render() {
 async function poll() {
   try { S = await (await fetch("/api/stand")).json(); render(); } catch (e) { $("phase").textContent = "нет связи со станцией"; }
 }
+const view = { plan: true, trail: true };
+function renderBench() {
+  const b = S.bench, t = $("bench-t");
+  $("bench").disabled = !!(b && b.running);
+  if (!b) { $("bench-info").textContent = ""; t.replaceChildren(); return; }
+  if (b.running) { $("bench-info").textContent = "считаю…"; return; }
+  $("bench-info").textContent = `${b.n_lasers} лазерных, ${b.n_plants} растений, ${b.runs} раскладок`;
+  const best = Math.min(...b.rows.map((r) => r.t));
+  const head = ["вариант", "время, с", "макс, с", "налёт, м", "ожиданий", "отходов", "мин. разнос", "зависло"];
+  t.replaceChildren();
+  const hr = document.createElement("tr");
+  for (const h of head) { const th = document.createElement("th"); th.textContent = h; hr.append(th); }
+  t.append(hr);
+  for (const r of b.rows) {
+    const tr = document.createElement("tr");
+    const cells = [r.name, r.t, r.t_max, r.flown, r.holds, r.evades, r.min_sep == null ? "—" : `${r.min_sep} см`, r.stuck];
+    cells.forEach((v, i) => { const td = document.createElement("td"); td.textContent = v; tr.append(td);
+      if (i === 1 && r.t === best) td.className = "good";
+      if (i === 6 && r.min_sep != null) td.className = r.min_sep >= S.sep ? "good" : "bad";
+      if (i === 7 && r.stuck) td.className = "bad"; });
+    t.append(tr);
+  }
+}
+$("t-2opt").onclick = () => cmd("two_opt");
+$("t-par").onclick = () => cmd("parallel");
+$("v-plan").onclick = () => { view.plan = !view.plan; render(); };
+$("v-trail").onclick = () => { view.trail = !view.trail; render(); };
+$("bench").onclick = () => cmd("bench");
 $("start").onclick = () => cmd("start");
 $("pause").onclick = () => cmd("pause");
 $("reset").onclick = () => cmd("reset");

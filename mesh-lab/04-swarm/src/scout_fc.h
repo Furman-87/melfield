@@ -82,12 +82,14 @@ enum Step : uint8_t { kHeader1, kHeader2, kDir, kSize, kCmd, kPayload, kCrc };
 Step step = kHeader1;
 uint8_t size = 0, cmd = 0, crc = 0, got = 0;
 uint8_t buf[64];
-// 20 слотов по 20 мс = 400 мс: ускорение каждые 40 мс; высота, сырой барометр, моторы — каждые 200 мс; остальное — 400 мс.
-const uint8_t kOrder[] = {kMspStatusEx, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu, kMspRc, kMspRawImu,
+// 20 слотов по 20 мс = 400 мс: ускорение каждые 40 мс; высота, сырой барометр, углы — каждые 200 мс (углы — для
+// блокировки лазера по наклону); статус, моторы, батарея, каналы — раз в 400 мс.
+const uint8_t kOrder[] = {kMspStatusEx, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu, kMspAttitude, kMspRawImu,
                           kMspMotor, kMspRawImu, kMspAttitude, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu,
-                          kMspAnalog, kMspRawImu, kMspMotor, kMspRawImu};
+                          kMspAnalog, kMspRawImu, kMspRc, kMspRawImu};
 uint8_t next = 0;
 uint32_t last_poll = 0, last_cfg = 0;
+uint8_t rescue_raw[32] = {}; uint8_t rescue_n = 0; uint16_t rescue_seq = 0;   // последний ответ 135 целиком
 bool swapped = false;                               // провода RX/TX перепутаны — работаем на обменённых пинах
 uint32_t last_swap = 0;
 
@@ -140,6 +142,9 @@ void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
     case kMspGpsRescue:
         if (n < 14) return;
         tm.hover_cfg = u16(p + 12);
+        rescue_n = min<uint8_t>(n, sizeof(rescue_raw));
+        memcpy(rescue_raw, p, rescue_n);
+        ++rescue_seq;
         break;
     case kMspDebug:
         if (n < 8) return;
@@ -265,6 +270,47 @@ void poll(uint32_t now) {
 }
 
 bool alive(uint32_t now) { return tm.answers && now - tm.last_ms < kStaleMs; }
+
+// ap_hover_throttle по мешу, без провода (2026-12-01). MSP_SET_GPS_RESCUE (225) читает ту же раскладку, что
+// отдаёт MSP_GPS_RESCUE (135) — msp.c 2026.6.2, — поэтому шлём последний ответ 135, заменив байты 12–13,
+// читаем обратно и, если совпало, сохраняем (MSP_EEPROM_WRITE 250; Betaflight делает это только без арма).
+// Betaflight берёт hoverThrottle при включении ALTHOLD — новое значение действует сразу.
+constexpr uint8_t kMspSetGpsRescue = 225, kMspEepromWrite = 250;
+void sendFrame(uint8_t c, const uint8_t* p, uint8_t n) {
+    uint8_t crc = n ^ c;
+    const uint8_t head[] = {'$', 'M', '<', n, c};
+    port.write(head, sizeof(head));
+    for (uint8_t i = 0; i < n; ++i) crc ^= p[i];
+    if (n) port.write(p, n);
+    port.write(&crc, 1);
+}
+bool waitRescue(uint16_t seq0, uint32_t ms) {
+    const uint32_t t0 = millis();
+    while (millis() - t0 < ms) {
+        while (port.available()) detail::feed(static_cast<uint8_t>(port.read()), millis());
+        if (detail::rescue_seq != seq0) return true;
+        yield();
+    }
+    return false;
+}
+bool setHover(uint16_t v) {
+    if (!alive(millis()) || tm.armed || detail::rescue_n < 14 || v < 1100 || v > 1700) return false;
+    uint8_t buf[32];
+    const uint8_t n = detail::rescue_n;
+    memcpy(buf, detail::rescue_raw, n);
+    buf[12] = v & 0xFF; buf[13] = v >> 8;
+    sendFrame(kMspSetGpsRescue, buf, n);
+    delay(30);
+    const uint16_t seq0 = detail::rescue_seq;
+    detail::request(kMspGpsRescue);
+    if (!waitRescue(seq0, 200) || tm.hover_cfg != v) {
+        Serial.printf("FC set ap_hover_throttle %u: readback %u -> FAIL\n", v, tm.hover_cfg);
+        return false;
+    }
+    sendFrame(kMspEepromWrite, nullptr, 0);
+    Serial.printf("FC ap_hover_throttle = %u, saved\n", v);
+    return true;
+}
 
 // Стики для MSP OVERRIDE. Порядок — «сырые» каналы приёмника (rcmap AETR): 0 roll, 1 pitch,
 // 2 throttle, 3 yaw, дальше AUX. Маска override = 15 (первые четыре), AUX Betaflight берёт с пульта.
