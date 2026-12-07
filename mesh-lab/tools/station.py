@@ -21,6 +21,7 @@
 """
 import collections
 import csv
+import json
 import pathlib
 import queue
 import sys
@@ -34,8 +35,11 @@ LOSS_DEGRADED = 0.2
 CMD_RETRY_S, CMD_TRIES = 0.3, 4
 ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
 OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7, "arm": 8, "disarm": 9,
-       "laser_on": 10, "laser_off": 11, "set_hover": 12}
-AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB"]   # SPOOL — раскрутка до газа зависания перед ВЗЛЁТОМ
+       "laser_on": 10, "laser_off": 11, "set_hover": 12, "hop": 13, "emland": 14}
+# причина перезагрузки ESP8266 (rst_info.reason + 1)
+BOOT_REASONS = ["?", "включение / провал питания", "аппаратный сторожевой таймер (зависла)", "СБОЙ ПРОГРАММЫ (исключение)",
+                "программный сторожевой таймер (зависла)", "программный перезапуск", "выход из сна", "внешний сброс (кнопка / USB)"]
+AP_PHASES = ["GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB", "EMERG"]   # SPOOL — раскрутка до газа зависания перед ВЗЛЁТОМ
 # причина последнего дизарма (старшие 4 бита фазы в телеметрии; 0 — не было с момента арма)
 DISARM_REASONS = ["", "команда со страницы", "мёртвый выключатель (нет сигнала со страницы 0,7 с)", "ESTOP",
                   "посадка", "оценка высоты сошла с ума", "Betaflight выключился сам"]
@@ -44,6 +48,7 @@ NUDGE_DIRS = {"forward": (0, 1, 0), "back": (0, -1, 0), "left": (-1, 0, 0), "rig
               "yawl": (0, 0, -1), "yawr": (0, 0, 1)}
 
 FLIGHTS = pathlib.Path(__file__).resolve().parent.parent / "flights"   # mesh-lab/flights/*.csv
+TRIMS = FLIGHTS / "trim.json"   # поправка наклона по дронам: {"02": [pitch, roll]}, единицы стика, +pitch вперёд, +roll вправо
 FLIGHT_TAIL_S = 5.0                   # после дизарма пишем ещё столько секунд
 FLIGHT_COLS = ["t", "node", "seq", "hops", "phase", "armed", "override", "alt_cm", "rel_cm", "vario_cms",
                "roll", "pitch", "yaw", "motors", "hover_motor", "vbat", "rssi", "disable",
@@ -170,6 +175,10 @@ class Station:
         self.blocked = set()           # узлы, которые шлюз «не слышит» (BLOCK)
         self.gw_nbrs = []              # соседи шлюза
         self.range = 0                 # виртуальная дальность радио, см (0 — выключена)
+        try:
+            self.trims = {k: list(v) for k, v in json.loads(TRIMS.read_text()).items()}
+        except Exception:
+            self.trims = {}
         self.packets = collections.deque(maxlen=60)   # пройденные пути — для анимации
         self.next_pid = 1
 
@@ -193,12 +202,19 @@ class Station:
         if parts[0] == "FC" and len(parts) in (17, 19, 23):
             node, seq, hops, state = parts[1], int(parts[2]), int(parts[3]), parts[4]
             roll, pitch, yaw, mv, flags, rssi = map(int, parts[5:11])
+            boot = (yaw & 0xFFFF) >> 12 & 7          # причина последней перезагрузки ESP (0 — старая прошивка)
+            yaw &= 0x1FF
             d = self.drones.get(node)
+            rebooted = False
             if d is None:
                 d = self.drones[node] = Drone(node)
                 log(f"NEW SCOUT {node} (настоящий дрон)")
+                rebooted = True
             if d.seen and seq < d.seen[-1][1]:
                 d.seen = []
+                rebooted = True
+            if rebooted and boot:
+                log(f"SCOUT {node} ESP СТАРТОВАЛА, причина перезагрузки: {BOOT_REASONS[boot]}")
             d.seen.append((now, seq))
             alt, vario, phase_raw = int(parts[12]), int(parts[13]), int(parts[14])
             phase, dr, gas_cut = phase_raw & 15, (phase_raw >> 4) & 7, bool(phase_raw & 0x80)
@@ -329,6 +345,19 @@ class Station:
                 log("ERR set_hover: значение 1100..1700")
             else:
                 self.start_cmd(w[1], op, v, 0, what=f"ЗАПИСАТЬ ap_hover_throttle = {v}")
+        elif op == "trim" and len(w) >= 4:
+            # поправка наклона для подскока (хранится на станции, уходит с каждой командой hop)
+            pt, rl = max(-60, min(60, int(w[2]))), max(-60, min(60, int(w[3])))
+            self.trims[w[1]] = [pt, rl]
+            FLIGHTS.mkdir(exist_ok=True)
+            TRIMS.write_text(json.dumps(self.trims))
+            log(f">>> поправка наклона {w[1]}: pitch {pt:+d} (вперёд +), roll {rl:+d} (вправо +)")
+        elif op == "hop" and len(w) >= 2:
+            alt = int(w[2]) if len(w) > 2 else 60
+            sec = float(w[3]) if len(w) > 3 else 4
+            pt, rl = self.trims.get(w[1], [0, 0])
+            self.start_cmd(w[1], op, alt, int(sec * 1000), rl + 500, pt,
+                           what=f"ПОДСКОК {alt} см, висеть {sec:g} с, поправка pitch {pt:+d} roll {rl:+d}")
         elif op == "fire" and len(w) >= 4:
             power, ms = int(w[2]), int(w[3])
             self.start_cmd(w[1], op, power, ms, what=f"ОГОНЬ {power}% {ms} мс")

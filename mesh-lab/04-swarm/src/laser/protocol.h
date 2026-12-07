@@ -3,7 +3,8 @@
 #include <cstdint>
 
 namespace laser_control {
-constexpr unsigned output_pin = 14;
+// 2026-12-07: D1 (GPIO5) вместо D5 (GPIO14): после снятия адаптера P-DA-2.0 провод к голове стоит на D1.
+constexpr unsigned output_pin = 5;
 constexpr std::uint32_t arm_timeout_ms = 2000;
 struct Config { unsigned power = 0; unsigned duration_ms = 0; };
 constexpr bool valid(Config config) {

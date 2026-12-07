@@ -120,7 +120,8 @@ svg { width: 100%; height: auto; display: block; cursor: crosshair; user-select:
   <a href="/stand" style="color:var(--accent)">Стенд (симуляция) →</a>
   <div class="spacer"></div>
   <button id="resumeAll">RESUME всем</button>
-  <button class="estop" id="estop" title="Пробел — тоже ESTOP">ESTOP</button>
+  <button class="estop" id="emland" title="Enter — тоже срочная посадка" style="background:#c77700">СРОЧНАЯ ПОСАДКА (Enter)</button>
+  <button class="estop" id="estop" title="Пробел — тоже ESTOP">ESTOP (пробел)</button>
 </header>
 <main>
   <section class="panel">
@@ -461,7 +462,7 @@ function pilotPanel(d) {
   const gasBtn = btn(gasHeld === d.id && !liftHeld ? `ГАЗ ${GAS_PCT[ctl.gas]}%… (отпусти — стоп)` : `ГАЗ ${GAS_PCT[ctl.gas]}% на земле (держать)`, "gas", () => { gasHeld = d.id; liftHeld = false; },
     !(fc.armed && fc.mac_arm && fc.hb && (phase === "GROUND")));
   if (gasHeld === d.id && !liftHeld) gasBtn.classList.add("held");
-  // Тест отрыва: газ сам растёт с 20 % ~1 %/с, пока дрон не начнёт подниматься (тогда газ снимается) — до ~40 %.
+  // Тест отрыва: газ сам растёт с 30 % ~1 %/с, пока дрон не начнёт подниматься (тогда газ снимается) — до ~50 %.
   const liftBtn = btn(gasHeld === d.id && liftHeld ? "ТЕСТ ОТРЫВА… (отпусти — стоп)" : "ТЕСТ ОТРЫВА (держать, на привязи!)", "gas",
     () => { gasHeld = d.id; liftHeld = true; }, !(fc.armed && fc.mac_arm && fc.hb && (fc.phase === "GROUND")));
   if (gasHeld === d.id && liftHeld) liftBtn.classList.add("held");
@@ -490,6 +491,8 @@ function pilotPanel(d) {
   const big = document.createElement("div"); big.className = "big";
   big.append(
     btn(`ВЗЛЁТ ${ctl.height / 100} м`, "go", () => send(`takeoff ${d.id} ${ctl.height}`), !ready || !(phase === "GROUND" || phase === "HOVER")),
+    // Подскок: взлёт на 60 см, 4 с висит, садится сам. Поправку наклона (trim) выставляет станция командой trim.
+    btn(`ПОДСКОК 60 см · 4 с (поправка ${(d.trim || [0, 0]).join(" / ")})`, "go", () => send(`hop ${d.id} 60 4`), !ready || phase !== "GROUND"),
     btn("ВИСЕТЬ", "", () => send(`hover ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "CLIMB" || phase === "LAND")),
     btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "SPOOL" || phase === "CLIMB")),
   );
@@ -678,7 +681,15 @@ setInterval(() => {
   for (const d of state.drones || []) if (d.scout) send(`hb ${d.id} ${gasHeld === d.id ? (liftHeld ? 5 : ctl.gas) : 0}`);
 }, 100);
 $("resumeAll").addEventListener("click", () => send("resume all"));
+$("emland").addEventListener("click", () => send("emland all"));
 // Пробел — ESTOP всегда, где бы ни был фокус (даже на кнопке АРМ). Ловим раньше всех (capture).
+// Enter — СРОЧНАЯ ПОСАДКА всем дронам: без барометра, газ чуть ниже зависания, у пола — дизарм.
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "Enter" && e.code !== "NumpadEnter") return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  gasHeld = null;
+  if (!e.repeat) send("emland all");
+}, true);
 window.addEventListener("keydown", (e) => {
   if (e.code !== "Space") return;
   e.preventDefault(); e.stopImmediatePropagation();

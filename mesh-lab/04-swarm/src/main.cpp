@@ -72,7 +72,7 @@ const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 enum : uint8_t { kHello = 1, kData = 2 };
 enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
 enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
-                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12 };
+                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12, kHop = 13, kEmergLand = 14 };
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -378,6 +378,11 @@ uint8_t execute(const Data& d) {
     case kSetHover:                                 // x — новое ap_hover_throttle; только без арма
         return (ap::phase == ap::kGround || ap::phase == ap::kOff) && fc::setHover(static_cast<uint16_t>(d.x)) ? kOk : kRejected;
     case kDisarm: ap::disarm("command", ap::kDrCommand); return kOk;
+    case kEmergLand: return ap::emergencyLand(millis()) ? kOk : kRejected;
+    case kHop: {                                    // x — высота, y — висеть (мс), cpath — поправка pitch, batt_mv − 500 — roll
+        int16_t pitch; memcpy(&pitch, d.cpath, 2);
+        return ap::hop(d.x, static_cast<uint16_t>(d.y), pitch, static_cast<int16_t>(d.batt_mv) - 500, millis()) ? kOk : kRejected;
+    }
 #if LASER
     case kLaserOn:
         if (state == kEstopped) return kRejected;
@@ -449,10 +454,23 @@ void droneTick(uint32_t now, uint32_t dt_ms) {
 // Телеметрия настоящего дрона. Поля Data переиспользованы (cpath в телеметрии не нужен):
 // x,y — roll,pitch (0,1°); extra — yaw (°); batt_mv — батарея; op — состояние узла;
 // cpath[0] — флаги (бит0 armed, бит1 есть связь с ПК), cpath[1] — RSSI 0..100, cpath[2..5] — arming disable.
+// Причина последней перезагрузки (2026-12-07, ESP перезагрузилась в полёте): ESP8266 rst_info.reason + 1.
+// 1 — включение питания (в т. ч. провал питания), 2 — аппаратный сторожевой таймер, 3 — исключение (сбой программы),
+// 4 — программный сторожевой таймер, 5 — программный перезапуск, 6 — выход из сна, 7 — внешний сброс (кнопка / USB).
+uint8_t bootReason() {
+#if defined(ESP8266)
+    static const uint8_t r = static_cast<uint8_t>(ESP.getResetInfoPtr()->reason + 1);
+    return r;
+#else
+    return 0;
+#endif
+}
 void sendFcTelem(uint32_t now) {
     Data t = makeData(kFcTel, gw);
     t.id = ++telem_seq; t.op = state;
-    t.x = fc::tm.roll; t.y = fc::tm.pitch; t.extra = static_cast<uint16_t>(fc::tm.yaw);
+    // extra: курс (0..359, 9 бит) + в битах 12..14 причина последней перезагрузки ESP (+1; 0 — неизвестно).
+    t.x = fc::tm.roll; t.y = fc::tm.pitch;
+    t.extra = static_cast<uint16_t>((static_cast<uint16_t>(fc::tm.yaw) & 0x1FF) | (bootReason() & 7) << 12);
     t.batt_mv = fc::tm.vbat_mv;
     // флаги: 1 armed, 2 связь с FC, 4 ALTHOLD, 8 Мак просит арм, 16 станция на связи (HB), 32 газ на земле,
     //        64 на дроне есть лазер, 128 лазер разрешён
@@ -604,31 +622,17 @@ void handleCommand(const String& line, uint32_t now) {
         Serial.printf("OK UNBLOCK %02X\n", id);
         recompute(now);
 #if LASER
-    } else if (line == "PINTEST1") {
-        // То же на D1 (GPIO5): проверить, не ослаб ли сам вывод D5 (синий провод переставить на D1).
-        if (fc::alive(now) || lz::active) {
-            Serial.println("PINTEST1 refused: FC is on (battery connected?)");
-        } else {
-            pinMode(5, OUTPUT);
-            digitalWrite(5, HIGH);
-            delay(50);
-            Serial.printf("PINTEST1 D1 direct HIGH 300 ms, after 50 ms: pin=%d\n", digitalRead(5));
-            delay(250);
-            digitalWrite(5, LOW);
-            pinMode(5, INPUT);
-            Serial.println("PINTEST1 done");
-        }
     } else if (line == "PINTEST") {
-        // Проверка выхода D5 без лазера (2026-12-01): 300 мс HIGH (100 %), только по USB и только когда полётника
-        // нет на связи (батарея дрона отключена — значит, и питания лазера от неё нет). Мерить D5–G мультиметром.
+        // Проверка выхода лазера (D1) без лазера (2026-12-01): 300 мс HIGH (100 %), только по USB и только когда полётника
+        // нет на связи (батарея дрона отключена — значит, и питания лазера от неё нет). Мерить D1–G мультиметром.
         if (fc::alive(now) || lz::active) {
             Serial.println("PINTEST refused: FC is on (battery connected?)");
         } else {
-            // 2026-12-01: генератор ШИМ дал «pin=0» и выстрела не было — теперь D5 напрямую, с чтением посреди импульса.
+            // 2026-12-01: генератор ШИМ дал «pin=0» и выстрела не было — теперь выход напрямую, с чтением посреди импульса.
             digitalWrite(laser_control::output_pin, HIGH);
             delay(50);
             // GPE — вывод настроен на выход, GPO — что ESP пытается выдать, GPI — что реально на ножке.
-            Serial.printf("PINTEST D5 direct HIGH 300 ms, after 50 ms: out_enabled=%d drive=%d pin=%d\n",
+            Serial.printf("PINTEST D1 direct HIGH 300 ms, after 50 ms: out_enabled=%d drive=%d pin=%d\n",
                           (GPE >> laser_control::output_pin) & 1, (GPO >> laser_control::output_pin) & 1,
                           digitalRead(laser_control::output_pin));
             delay(250);
@@ -652,11 +656,14 @@ void handleCommand(const String& line, uint32_t now) {
 
 void setup() {
 #if LASER
-    lz::begin();                                    // выход лазера (D5) — в LOW с первой строчки
+    lz::begin();                                    // выход лазера (D1) — в LOW с первой строчки
 #endif
     pinMode(LED_PIN, OUTPUT);
     led(false);
     Serial.begin(115200);
+#if defined(ESP8266)
+    Serial.printf("\nBOOT reason %u (%s)\n", bootReason(), ESP.getResetReason().c_str());
+#endif
 
 #if defined(ESP8266)
     WiFi.persistent(false);
