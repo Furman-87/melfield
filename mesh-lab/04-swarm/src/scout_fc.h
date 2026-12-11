@@ -316,7 +316,7 @@ bool setHover(uint16_t v) {
 // 2 throttle, 3 yaw, дальше AUX. Маска override = 15 (первые четыре), AUX Betaflight берёт с пульта.
 // С 2026-11-27 приёмник отключён (feature RX_MSP): ВСЕ каналы, включая тумблеры, задаёт ESP.
 // aux1 — ARM (>1700), aux2 — ANGLE (>1300, только в полёте; на земле ACRO), aux3 — ALTHOLD + MSP OVERRIDE (>1700),
-// aux4 — BEEPER.
+// aux4 — POS HOLD на лазерном дроне (с 2026-12-11, с раскрутки); на разведчике — BEEPER.
 struct Sticks {
     uint16_t roll = 1500, pitch = 1500, throttle = 1000, yaw = 1500;
     uint16_t aux1 = 1000, aux2 = 1800, aux3 = 1000, aux4 = 1000;

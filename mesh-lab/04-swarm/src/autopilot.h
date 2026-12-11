@@ -21,6 +21,11 @@
 #include <Arduino.h>
 #include "scout_fc.h"
 
+// Лазерный дрон (2026-12-11): дальномер Matek 3901-L0X — высота Betaflight у пола верная.
+#ifndef RANGEFINDER_ALT
+#define RANGEFINDER_ALT 0
+#endif
+
 namespace ap {
 
 enum Phase : uint8_t { kGround = 0, kTakeoff, kHover, kNudge, kLand, kOff, kSpool, kClimb, kEmerg };
@@ -33,7 +38,8 @@ constexpr uint16_t kEmergMinThr = 1150;
 constexpr int16_t kTouchAccZ = 2765;                // 1,35 g
 constexpr uint32_t kEmergIgnoreMs = 500;            // в первые 0,5 с толчки от смены газа не считаем касанием
 constexpr uint32_t kEmergMaxMs = 6000;
-const char* const kPhaseName[] = {"GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB"};
+const char* const kPhaseName[] = {"GROUND", "TAKEOFF", "HOVER", "NUDGE", "LAND", "OFF", "SPOOL", "CLIMB", "EMERG"};
+static_assert(sizeof(kPhaseName) / sizeof(kPhaseName[0]) == kEmerg + 1, "kPhaseName must name every Phase");
 
 // РАСКРУТКА перед ВЗЛЁТОМ с земли (2026-11-30, лазерный дрон). Без неё ALTHOLD включался сразу на земле:
 // с тягой барометр показывал +1 м, Betaflight считал, что уже летит, и 6–7 с держал газ ниже зависания —
@@ -70,8 +76,8 @@ constexpr float kDeadband = 0.20f;                  // alt_hold_deadband = 20 н
 // Доля хода стика выше полосы ≈ скорость подъёма в м/с (alt_hold_climb_rate = 10 → 1 м/с на упоре).
 // 0,26 м/с не хватало: у земли сдвиг барометра от потока рос быстрее цели, Betaflight убирал газ ниже
 // зависания и дрон 4–5 с мялся на ногах (2026-11-30, дрон 02). 0,6 м/с — цель обгоняет сдвиг.
-constexpr float kClimbFrac = 0.6f;
-constexpr float kDescendFrac = 0.25f;               // доля хода ниже полосы: ≈ −0,25 м/с
+constexpr float kClimbFrac = RANGEFINDER_ALT ? 1.0f : 0.6f;      // лазерный: alt_hold_climb_rate 3 → 0,3 м/с
+constexpr float kDescendFrac = RANGEFINDER_ALT ? 0.6f : 0.25f;   // лазерный: ≈ −0,18 м/с               // доля хода ниже полосы: ≈ −0,25 м/с
 constexpr uint16_t kHoverCfgMin = 1100, kHoverCfgMax = 1700;   // как AP_HOVER_THROTTLE_CAPTURE_MIN/MAX в Betaflight
 bool hoverKnown() { return fc::tm.hover_cfg >= kHoverCfgMin && fc::tm.hover_cfg <= kHoverCfgMax; }
 uint16_t rawFromRc(float rc) { return static_cast<uint16_t>(lrintf(1050.0f + (rc - 1000.0f) * 0.95f)); }
@@ -86,7 +92,7 @@ uint16_t descendThr() {
     return max<uint16_t>(rawFromRc(lo - kDescendFrac * (lo - 1000.0f)), 1080);   // ниже 1050 — «газ в нуле»
 }
 constexpr uint16_t kIdleThr = 1000;                 // на земле
-constexpr int32_t kMaxAltCm = 250;
+constexpr int32_t kMaxAltCm = RANGEFINDER_ALT ? 100 : 250;   // Matek видит пол до ~1,2 м: выше нет ни высоты, ни потока
 constexpr int16_t kMaxTilt = 120;                   // в ANGLE ≈ 13°
 constexpr int16_t kMaxYaw = 200;
 constexpr uint16_t kMaxNudgeMs = 1000;
@@ -224,7 +230,8 @@ bool takeoff(int32_t alt_cm, uint32_t now) {
     if (phase == kGround) {                         // новый полёт: сначала раскрутка, ноль высоты — в её конце
         hover_sum = hover_n = 0;
         g_sum = 0; g_n = 0;
-        Serial.printf("AP takeoff: spool, climb without ALTHOLD to +%ld cm, then ALTHOLD\n", static_cast<long>(target_alt));
+        Serial.printf(RANGEFINDER_ALT ? "AP takeoff: spool, then ALTHOLD climb to +%ld cm\n"
+                                      : "AP takeoff: spool, climb without ALTHOLD to +%ld cm, then ALTHOLD\n", static_cast<long>(target_alt));
         setPhase(kSpool, now);
     } else {
         Serial.printf("AP takeoff from hover: base=%ld cm, target=+%ld cm\n", static_cast<long>(base_alt), static_cast<long>(target_alt));
@@ -238,6 +245,11 @@ bool hover(uint32_t now) {
     return true;
 }
 bool nudge(int16_t roll, int16_t pitch, int16_t yaw, uint16_t ms, uint32_t now) {
+#if RANGEFINDER_ALT
+    (void)roll; (void)pitch; (void)yaw; (void)ms; (void)now;
+    Serial.println("AP nudge refused: under POS HOLD a stick is a velocity command (to be reworked)");
+    return false;
+#endif
     if (!canFly(now) || (phase != kHover && phase != kNudge)) return false;
     nudge_roll = constrain(roll, -kMaxTilt, kMaxTilt);
     nudge_pitch = constrain(pitch, -kMaxTilt, kMaxTilt);
@@ -270,6 +282,9 @@ bool emergencyLand(uint32_t now) {
 
 bool hop(int32_t alt_cm, uint32_t hold_ms, int16_t pitch_trim, int16_t roll_trim, uint32_t now) {
     if (phase != kGround) return false;             // подскок — только с земли
+#if RANGEFINDER_ALT
+    pitch_trim = roll_trim = 0;   // POS HOLD: отклонение стика = скорость (12 % стика ≈ 0,6 м/с) — подстройку не берём
+#endif
     if (!takeoff(alt_cm, now)) return false;
     hop_hold_ms = constrain(hold_ms, 1000UL, 10000UL);
     trim_pitch = constrain(pitch_trim, -kMaxTrim, kMaxTrim);
@@ -409,7 +424,13 @@ void tick(uint32_t now, bool mesh_ok) {
             climb_acc_ms = fc::tm.acc_ms; climb_alt_ms = fc::tm.alt_ms; climb_tick_ms = now;
             Serial.printf("AP spool done: motors=%u g_ref=%.0f (n=%u) -> CLIMB to +%ld cm\n", fc::tm.motor_avg, g_ref, g_n,
                           static_cast<long>(target_alt));
+#if RANGEFINDER_ALT
+            // Дальномер (2026-12-11): высота Betaflight у пола верная — подъём ведёт сам ALTHOLD (фаза TAKEOFF),
+            // своя оценка по акселерометру (CLIMB) завышала скорость и останавливала подъём на ~5 см.
+            setPhase(kTakeoff, now);
+#else
             setPhase(kClimb, now);
+#endif
             s.throttle = h;
         }
         break;
@@ -530,7 +551,7 @@ void tick(uint32_t now, bool mesh_ok) {
     // на холостых — blackbox 2026-11-30). В ACRO он держит только скорость вращения, а она на земле ноль.
     s.aux2 = level ? 1800 : 1000;
     s.aux3 = air ? 1800 : 1000;                     // ALTHOLD — только в полёте под автопилотом
-    s.aux4 = 1000;
+    s.aux4 = level ? 1800 : 1000;                   // POS HOLD — с раскрутки (вместе с ANGLE): снос гасится от самой земли
     fc::out = s;
 }
 
