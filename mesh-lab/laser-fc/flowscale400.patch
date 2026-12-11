@@ -1,0 +1,13 @@
+diff --git a/src/main/drivers/rangefinder/rangefinder_lidarmt.c b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+index 3b73f26..3f1b609 100644
+--- a/src/main/drivers/rangefinder/rangefinder_lidarmt.c
++++ b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+@@ -44,7 +44,7 @@
+ #define MT_OPFLOW_MIN_QUALITY_THRESHOLD 30
+ 
+ // Correct scaling of the flow requires multiplication of the scale factor by 2
+-#define MTF01_OPTICAL_FLOW_SCALE (2 * 100.0f) // Flow rate is at 100cm
++#define MTF01_OPTICAL_FLOW_SCALE (4 * 100.0f) // melfield: Matek 3901-L0X reads ~2x vs MTF-01 (hand test 2026-12-11)
+ 
+ static opticalflowData_t opticalflowSensorData = {0};
+ 
