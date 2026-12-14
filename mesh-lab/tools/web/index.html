@@ -431,7 +431,7 @@ function horizon(roll, pitch) {
 }
 
 // Настройки пульта разведчика живут вне перерисовки — карточка обновляется 4 раза в секунду.
-const ctl = { height: 100, force: 80, ms: 500, lpower: 10, lms: 300, gas: 1 };
+const ctl = { height: 100, force: 80, ms: 500, lpower: 10, lms: 300, gas: 1, step: 25 };
 const GAS_PCT = { 1: 10, 2: 15, 3: 20, 4: 25 };      // уровни газа на земле -> примерно % тяги моторов
 function seg(label, key, values, fmt) {
   const r = document.createElement("div"); r.className = "row2";
@@ -482,7 +482,12 @@ function pilotPanel(d) {
     box.append(w);
   }
   const air = phase === "HOVER" || phase === "NUDGE";
-  box.append(
+  // Лазерный (дальномер + поток): стрелки — «сдвинуться на N см», ESP сам ведёт и проверяет по потоку.
+  if (fc.laser) box.append(
+    seg("высота взлёта", "height", [50, 75, 100], (v) => `${v} см`),
+    seg("шаг стрелками", "step", [10, 25, 50], (v) => `${v} см`),
+  );
+  else box.append(
     seg("высота взлёта", "height", [50, 100, 150, 200], (v) => `${v / 100} м`),
     seg("сила наклона", "force", [50, 80, 120], (v) => ({ 50: "мягко", 80: "средне", 120: "сильно" })[v]),
     seg("разгон (+ столько же торможение)", "ms", [300, 500, 1000], (v) => `${v / 1000} с`),
@@ -497,8 +502,13 @@ function pilotPanel(d) {
     btn("СЕСТЬ", "land", () => send(`land ${d.id}`), !ready || !(air || phase === "TAKEOFF" || phase === "SPOOL" || phase === "CLIMB")),
   );
   const pad = document.createElement("div"); pad.className = "pad";
-  const nd = (dir) => () => send(`nudge ${d.id} ${dir} ${ctl.ms} ${ctl.force}`);
-  const cells = [["⟲", "yawl"], ["↑", "forward"], ["⟳", "yawr"], ["←", "left"], null, ["→", "right"], null, ["↓", "back"], null];
+  const MOVE = { forward: [1, 0], back: [-1, 0], left: [0, -1], right: [0, 1] };
+  const nd = (dir) => () => fc.laser
+    ? send(`move ${d.id} ${MOVE[dir][0] * ctl.step} ${MOVE[dir][1] * ctl.step}`)
+    : send(`nudge ${d.id} ${dir} ${ctl.ms} ${ctl.force}`);
+  const cells = fc.laser
+    ? [null, ["↑", "forward"], null, ["←", "left"], null, ["→", "right"], null, ["↓", "back"], null]
+    : [["⟲", "yawl"], ["↑", "forward"], ["⟳", "yawr"], ["←", "left"], null, ["→", "right"], null, ["↓", "back"], null];
   for (const c of cells) {
     if (!c) { pad.append(document.createElement("span")); continue; }
     const b = btn(c[0], "", nd(c[1]), !ready || !air); b.title = c[1]; pad.append(b);
@@ -546,7 +556,8 @@ function scoutCard(d, row) {
   grid.append(kv("крен", `${(fc.roll ?? 0).toFixed(1)}°`), kv("тангаж", `${(fc.pitch ?? 0).toFixed(1)}°`),
     kv("курс", `${fc.yaw ?? 0}°`), kv("батарея", fc.vbat > 1 ? `${fc.vbat.toFixed(2)} В` : "нет"),
     kv("высота (баро)", `${((fc.alt ?? 0) / 100).toFixed(2)} м`), kv("верт. скорость", `${((fc.vario ?? 0) / 100).toFixed(2)} м/с`),
-    kv("барометр сырой", fc.baro_raw !== "" && fc.baro_raw !== undefined ? `${(fc.baro_raw / 100).toFixed(2)} м, ${fc.baro_temp} °C` : "—"),
+    fc.laser ? kv("позиция (от взлёта)", fc.odo_f !== undefined ? `вперёд ${fc.odo_f} см, вправо ${fc.odo_r} см` : "—")
+      : kv("барометр сырой", fc.baro_raw !== "" && fc.baro_raw !== undefined ? `${(fc.baro_raw / 100).toFixed(2)} м, ${fc.baro_temp} °C` : "—"),
     kv("моторы", fc.motors ? `${Math.round((fc.motors - 1000) / 10)}%` : "стоят"),
     kv("газ зависания", fc.hover_thr ? `${fc.hover_thr} (моторы ${Math.round((fc.hover_motor - 1000) / 10)}%)` : "ещё не мерили"),
     kv("RSSI пульта", `${fc.rssi ?? 0}%`), kv("прыжков", d.hops), kv("последний пакет", `${d.age} с`), kv("потери 10 с", `${d.loss}%`),

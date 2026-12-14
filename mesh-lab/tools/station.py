@@ -15,6 +15,7 @@
   nudge <id> <forward|back|left|right|yawl|yawr> [мс] [сила]   короткий наклон/поворот
   Лазерный дрон:
   laser_on <id> / laser_off <id>   разрешить / запретить лазер (запрет — и при потере связи со страницей)
+  move <id> <вперёд см> <вправо см>  сдвинуться (по позиции Betaflight; до ±50 см по оси, только в висении)
   set_hover <id> <1100..1700>     записать ap_hover_throttle в полётник (без арма; по мешу)
   fire <id> <мощность %> <мс>      один выстрел (только если лазер разрешён; до 1000 мс)
   table               напечатать реестр
@@ -35,7 +36,7 @@ LOSS_DEGRADED = 0.2
 CMD_RETRY_S, CMD_TRIES = 0.3, 4
 ESTOP_RETRY_S, ESTOP_TRIES = 0.2, 10
 OPS = {"goto": 1, "fire": 2, "resume": 3, "takeoff": 4, "hover": 5, "land": 6, "nudge": 7, "arm": 8, "disarm": 9,
-       "laser_on": 10, "laser_off": 11, "set_hover": 12, "hop": 13, "emland": 14}
+       "laser_on": 10, "laser_off": 11, "set_hover": 12, "hop": 13, "emland": 14, "move": 15}
 # причина перезагрузки ESP8266 (rst_info.reason + 1)
 BOOT_REASONS = ["?", "включение / провал питания", "аппаратный сторожевой таймер (зависла)", "СБОЙ ПРОГРАММЫ (исключение)",
                 "программный сторожевой таймер (зависла)", "программный перезапуск", "выход из сна", "внешний сброс (кнопка / USB)"]
@@ -52,7 +53,7 @@ TRIMS = FLIGHTS / "trim.json"   # поправка наклона по дрон�
 FLIGHT_TAIL_S = 5.0                   # после дизарма пишем ещё столько секунд
 FLIGHT_COLS = ["t", "node", "seq", "hops", "phase", "armed", "override", "alt_cm", "rel_cm", "vario_cms",
                "roll", "pitch", "yaw", "motors", "hover_motor", "vbat", "rssi", "disable",
-               "baro_raw_cm", "baro_temp_c", "acc_z_g", "gas_level", "gas_cut", "laser_on"]
+               "baro_raw_cm", "baro_temp_c", "acc_z_g", "gas_level", "gas_cut", "laser_on", "odo_fwd_cm", "odo_right_cm"]
 
 start = time.time()
 LOG = collections.deque(maxlen=300)   # последние события — для веб-интерфейса
@@ -74,7 +75,7 @@ def hover_throttle(motor):
     if not motor:
         return 0
     thr = ((motor - 1000) / 1000 - DSHOT_IDLE) / (1 - DSHOT_IDLE)
-    return round(1000 + 1000 * max(0.0, thr))
+    return round(1050 + 950 * max(0.0, thr))   # ALTHOLD BF: газ → моторы от min_check=1050
 
 
 def arming_reasons(mask):
@@ -122,7 +123,7 @@ class FlightLog:
                               int(fc["override"]), fc["alt"], rel, fc["vario"], fc["roll"], fc["pitch"], fc["yaw"],
                               fc["motors"], fc["hover_motor"], fc["vbat"], fc["rssi"], "|".join(fc["disable"]),
                               fc["baro_raw"], fc["baro_temp"], fc["acc_z"], fc["gas_level"], int(fc["gas_cut"]),
-                              int(fc["laser_on"])])
+                              int(fc["laser_on"]), fc.get("odo_f", ""), fc.get("odo_r", "")])
         if fc["phase"] == "GROUND" and not fc["armed"]:
             self.base = None
         if now > self.until:
@@ -229,7 +230,11 @@ class Station:
             motors, hover = (int(parts[17]), int(parts[18])) if len(parts) >= 19 else (0, 0)
             fc.update(motors=motors, hover_motor=hover, hover_thr=hover_throttle(hover))
             # «лёгкий чёрный ящик»: сырой барометр (см), его температура (°C), ускорение z (g), уровень газа на земле
-            if len(parts) == 23:
+            if len(parts) == 23 and fc["laser"]:
+                # лазерный: на месте барометра — позиция по оценке Betaflight, см от точки взлёта (вперёд, вправо)
+                fc.update(odo_f=int(parts[19]), odo_r=int(parts[20]), baro_raw="", baro_temp="",
+                          acc_z=round(int(parts[21]) / 2048, 3), gas_level=int(parts[22]))
+            elif len(parts) == 23:
                 fc.update(baro_raw=int(parts[19]), baro_temp=int(parts[20]) / 100, acc_z=round(int(parts[21]) / 2048, 3),
                           gas_level=int(parts[22]))
             else:
@@ -242,7 +247,8 @@ class Station:
             if old and fc["disarm_reason"] and old.get("disarm_reason") != fc["disarm_reason"] and old["armed"] == fc["armed"]:
                 log(f"SCOUT {node} причина дизарма: {fc['disarm_reason']}")
             if old and old.get("phase") != fc["phase"]:
-                log(f"SCOUT {node} фаза {old.get('phase')} -> {fc['phase']} (высота {alt} см)")
+                pos = f", позиция вперёд {fc['odo_f']} вправо {fc['odo_r']} см" if "odo_f" in fc else ""
+                log(f"SCOUT {node} фаза {old.get('phase')} -> {fc['phase']} (высота {alt} см{pos})")
             if old and fc["phase"] == "GROUND" and hover and old.get("hover_motor") != hover:
                 log(f"SCOUT {node} ТЕСТ ОТРЫВА: оторвался на моторах {hover} → ap_hover_throttle ≈ {fc['hover_thr']}")
             if old and old.get("phase") == "HOVER" and fc["phase"] != "HOVER" and hover:
@@ -337,6 +343,9 @@ class Station:
             force = int(w[4]) if len(w) > 4 else 80
             r, pt, yw = NUDGE_DIRS[w[2]]
             self.start_cmd(w[1], op, r * force, pt * force, ms, yw * force * 2, what=f"nudge {w[2]} {ms}мс")
+        elif op == "move" and len(w) == 4:
+            fwd, right = int(w[2]), int(w[3])
+            self.start_cmd(w[1], op, right, fwd, what=f"move вперёд {fwd} вправо {right} см")
         elif op in ("fire", "laser_on") and len(w) >= 2 and w[1] == "all":
             log(f"ERR {op} — только для одного дрона, не all")
         elif op == "set_hover" and len(w) >= 3:

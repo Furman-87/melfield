@@ -1,0 +1,48 @@
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+index 61d49bf..0661ca1 100644
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -89,6 +89,7 @@
+ #include "flight/pid.h"
+ #include "flight/pid_init.h"
+ #include "flight/position.h"
++#include "flight/position_estimator.h"
+ #include "flight/rpm_filter.h"
+ #include "flight/servos.h"
+ 
+@@ -1436,6 +1437,23 @@ case MSP_NAME:
+ #endif
+         break;
+ 
++    case MSP_MELFIELD_POSITION: {
++        // melfield: the estimate position hold flies on, for the on-board pilot (ESP) to steer by.
++        // int16 north, east (cm), int16 velNorth, velEast (cm/s), u8 flags (1 valid XY, 2 armed, 4 POS_HOLD mode), u8 trustXY %
++        const positionEstimate3d_t *est = positionEstimatorGetEstimate();
++        sbufWriteU16(dst, (int16_t)constrainf(est->position.v[ENU_N], -32000.0f, 32000.0f));
++        sbufWriteU16(dst, (int16_t)constrainf(est->position.v[ENU_E], -32000.0f, 32000.0f));
++        sbufWriteU16(dst, (int16_t)constrainf(est->velocity.v[ENU_N], -32000.0f, 32000.0f));
++        sbufWriteU16(dst, (int16_t)constrainf(est->velocity.v[ENU_E], -32000.0f, 32000.0f));
++        uint8_t flags = (est->isValidXY ? 1 : 0) | (ARMING_FLAG(ARMED) ? 2 : 0);
++#if defined(USE_POSITION_HOLD)
++        flags |= FLIGHT_MODE(POS_HOLD_MODE) ? 4 : 0;
++#endif
++        sbufWriteU8(dst, flags);
++        sbufWriteU8(dst, (uint8_t)constrainf(est->trustXY * 100.0f, 0.0f, 100.0f));
++        break;
++    }
++
+     case MSP_BOARD_ALIGNMENT_CONFIG:
+         sbufWriteU16(dst, boardAlignment()->rollDegrees);
+         sbufWriteU16(dst, boardAlignment()->pitchDegrees);
+diff --git a/src/main/msp/msp_protocol.h b/src/main/msp/msp_protocol.h
+index 203bb5b..e4ec5fd 100644
+--- a/src/main/msp/msp_protocol.h
++++ b/src/main/msp/msp_protocol.h
+@@ -219,6 +219,7 @@
+ #define MSP_GPSSVINFO                   164  // out message: Get Signal Strength (only U-Blox)
+ #define MSP_GPSSTATISTICS               166  // out message: Get GPS debugging data
+ #define MSP_ATTITUDE_QUATERNION         167  // out message: Orientation quaternion components (w, x, y, z)
++#define MSP_MELFIELD_POSITION           199  // out message: melfield — position estimate (ENU cm, cm/s), flags, trust
+ 
+ // OSD specific commands (180-189)
+ #define MSP_OSD_VIDEO_CONFIG            180  // out message: Get OSD video settings

@@ -167,6 +167,139 @@ int32_t target_alt = 0;                             // от точки взлё�
 int32_t base_alt = 0;                               // барометр в момент взлёта с земли
 uint32_t fast_since = 0, insane_since = 0;
 int32_t rel() { return fc::tm.alt_cm - base_alt; }  // высота над точкой взлёта
+// Высоту держит ESP, а не цель Betaflight (2026-12-14). В ALTHOLD стик — скорость движения ЦЕЛИ BF, а не высота:
+// за медленный взлёт цель BF убежала на метр вперёд, и после таймаута дрон со стиком в центре полез к ней
+// (2026-12-11, попытка 4: +115 см при заданных +50). Поэтому в HOVER ESP, как пилот, всё время сверяет высоту
+// с target_alt и подруливает стиком: ошибка → нужная скорость → доля хода стика за полосой.
+// Скаут держит высоту по барометру — там по-старому, стик в центре.
+constexpr bool kHoldAltOnEsp = RANGEFINDER_ALT;
+constexpr float kAltRateCms = 30.0f;                // alt_hold_climb_rate 3 на лазерном: упор стика ≈ 30 см/с
+constexpr int32_t kAltTolCm = 5;                    // ±5 см — «на высоте», стик в центре
+constexpr float kAltKp = 1.0f;                      // см/с на 1 см ошибки
+constexpr float kAltMaxUpCms = 20.0f, kAltMaxDownCms = 15.0f;
+bool alt_reached = false;                           // взлёт выполнен: впервые вошли в ±kAltTolCm
+uint16_t altThr() {
+    const int32_t err = target_alt - rel();
+    if (abs(err) <= kAltTolCm) return hoverThr();
+    const float v = constrain(kAltKp * err, -kAltMaxDownCms, kAltMaxUpCms);
+    const float frac = fabsf(v) / kAltRateCms;
+    const float h = hoverRc();
+    if (v > 0) {
+        const float hi = h + kDeadband * (2000.0f - h);
+        return rawFromRc(hi + frac * (2000.0f - hi));
+    }
+    const float lo = h - kDeadband * (h - 1000.0f);
+    return max<uint16_t>(rawFromRc(lo - frac * (lo - 1000.0f)), 1080);
+}
+
+// ----- Взлёт лазерного (2026-12-14) -----
+// Плавно, как в пятницу 2026-12-11: после раскрутки ALTHOLD и стик «вверх» до упора — цель BF идёт вверх
+// не дальше 30 см впереди (alt_hold_climb_rate 3), дрон отрывается сам, POS HOLD держит точку от отрыва.
+// Резкий отрыв прямым газом (утро 2026-12-14) отменён: 95 см/с, перелёт до 85 см и провал к полу.
+// Когда дальномер показал +kOffGroundCm — ESP ведёт высоту к цели (altThr), без проскока.
+// Газ висения ap_hover_throttle — в единицах ALTHOLD: моторы от min_check = 1050. Прямой газ (раскрутка) — от 1000.
+constexpr int32_t kOffGroundCm = 6;                 // от пола (ноль — конец раскрутки); шум дальномера ±2 см
+constexpr float kSpoolBelowFrac = 0.05f;            // раскрутка до «висение − 5 % тяги»: дрон точно стоит
+float hoverFrac() { return (hoverRc() - 1050.0f) / 950.0f; }                       // доля тяги висения
+uint16_t directThr(float frac) { return rawFromRc(1000.0f + 1000.0f * constrain(frac, 0.0f, 0.7f)); }   // газ без ALTHOLD
+
+// ----- Где дрон по горизонтали: позиция самого Betaflight (2026-12-14) -----
+// Пилот — ESP: он знает, куда надо, двигает стик и всё время сверяет, где дрон. Его «глаза» — оценка позиции
+// Betaflight (поток × дальномер + акселерометр, фильтр Калмана), по которой летит POS HOLD: наша сборка отдаёт её
+// сообщением MSP 199 (laser-fc/msp-position.patch). Сам ESP позицию не считает — у пилота и полётника одна картина.
+// Оси BF — север/восток от точки арма (курс по гироскопу). Станции отдаём «вперёд/вправо» от точки взлёта
+// в осях, куда дрон смотрел при взлёте. Перевод осей — как в sticksSetTargetVelocity() Betaflight.
+constexpr uint32_t kPosFreshMs = 300;
+constexpr float kPosJumpCm = 30.0f;                 // скачок за один замер — оценку перезапустили, старой точке не верим
+float hold_n = 0, hold_e = 0;                       // куда ESP держит дрон (точка висения / цель движения), см
+float home_n = 0, home_e = 0;                       // точка взлёта
+int16_t yaw0 = 0;                                   // курс при взлёте, °
+bool posValid(uint32_t now) {
+    return fc::tm.pos_ms && since(now, fc::tm.pos_ms) < kPosFreshMs && (fc::tm.pos_flags & 1);
+}
+void bodyToNe(float f, float r, int16_t yaw_deg, float& n, float& e) {
+    const float a = yaw_deg * DEG_TO_RAD, c = cosf(a), sn = sinf(a);
+    n = f * c - r * sn;
+    e = f * sn + r * c;
+}
+void neToBody(float n, float e, int16_t yaw_deg, float& f, float& r) {
+    const float a = yaw_deg * DEG_TO_RAD, c = cosf(a), sn = sinf(a);
+    f = n * c + e * sn;
+    r = -n * sn + e * c;
+}
+float posFwd() { float f, r; neToBody(fc::tm.pos_n - home_n, fc::tm.pos_e - home_e, yaw0, f, r); return f; }
+float posRight() { float f, r; neToBody(fc::tm.pos_n - home_n, fc::tm.pos_e - home_e, yaw0, f, r); return r; }
+void holdHere() { hold_n = fc::tm.pos_n; hold_e = fc::tm.pos_e; }
+void homeHere() { home_n = hold_n = fc::tm.pos_n; home_e = hold_e = fc::tm.pos_e; yaw0 = fc::tm.yaw; }
+float holdDist() {
+    const float dn = hold_n - fc::tm.pos_n, de = hold_e - fc::tm.pos_e;
+    return sqrtf(dn * dn + de * de);
+}
+float posSpeed() { return sqrtf(static_cast<float>(fc::tm.vel_n) * fc::tm.vel_n + static_cast<float>(fc::tm.vel_e) * fc::tm.vel_e); }
+bool steering = false;                              // в висении ESP сейчас возвращает дрон в точку
+// Оценку BF перезапускают (арм, потеря потока): позиция прыгает. Тогда старой точке не верим — держим, где есть.
+void posWatch(uint32_t now) {
+    static uint32_t last_ms = 0;
+    static int16_t last_n = 0, last_e = 0;
+    if (fc::tm.pos_ms == last_ms) return;
+    const float dn = fc::tm.pos_n - last_n, de = fc::tm.pos_e - last_e;
+    const bool jump = last_ms && posValid(now) && sqrtf(dn * dn + de * de) > kPosJumpCm;
+    last_ms = fc::tm.pos_ms; last_n = fc::tm.pos_n; last_e = fc::tm.pos_e;
+    if (jump) {
+        Serial.printf("AP position jumped %.0f cm -> hold here\n", sqrtf(dn * dn + de * de));
+        holdHere();
+        steering = false;
+    }
+}
+
+// Движение: ошибка до цели → нужная скорость (не быстрее kMoveVmax, у цели медленнее) → доля стика.
+constexpr int16_t kMoveMaxCm = 50;                  // за одну команду, по каждой оси
+constexpr float kMoveTolCm = 5.0f;                  // ближе — «на месте», стики в центре
+constexpr float kDriftCm = 25.0f;                   // снесло дальше — ESP возвращает в точку (взлёт и висение)
+// 2026-12-14: было 10 — ESP вмешивался в каждое торможение полётника и сбивал его якорь (раскачка, btfl_019).
+constexpr float kSteerMaxSpeedCms = 15.0f;          // ESP начинает возвращать, только когда полётник уже затормозил дрон
+constexpr float kDriftHardCm = 40.0f;               // ...или если унесло так далеко, что ждать нельзя
+constexpr float kMoveKp = 0.8f;                     // см/с на 1 см ошибки
+constexpr float kMoveVmax = 15.0f;                  // см/с
+// Стик → скорость в POS HOLD (Betaflight 2026.6.2): v = ap_max_velocity · rate(x) / rate(1), x — доля хода стика,
+// rate — кривая ACTUAL (applyActualRates): rate(x) = center·x + (max − center)·x·|x| при expo 0. На полётнике
+// (проверено 2026-12-14): ap_max_velocity 500, rates_type ACTUAL, rc_rate 7 (center 70), srate 67 (max 670), expo 0.
+// 15 см/с ≈ 13 % хода (67 мкс), 5 см/с ≈ 6 % (31 мкс) — мёртвая зона POS HOLD 5 % (25 мкс).
+constexpr float kApMaxVelCms = 500.0f;
+constexpr float kRateCenter = 70.0f, kRateMax = 670.0f;
+constexpr float kStickMin = 30.0f, kStickMax = 90.0f;    // мкс от центра: 30 ≈ 4,7 см/с, 90 ≈ 23 см/с
+float stickForSpeed(float v) {                      // мкс от центра для скорости v см/с (обратная к кривой BF)
+    const float a = v / kApMaxVelCms * kRateMax;    // нужная «угловая скорость» кривой
+    const float k = kRateMax - kRateCenter;
+    const float x = (-kRateCenter + sqrtf(kRateCenter * kRateCenter + 4.0f * k * a)) / (2.0f * k);
+    return x * 500.0f;
+}
+constexpr uint32_t kMoveSettleMs = 500;             // столько пробыть в допуске — движение выполнено
+constexpr uint32_t kMoveBaseMs = 3000, kMovePerCmMs = 150;   // не дольше — иначе бросаем и висим где есть
+constexpr float kOdoInsaneCms = 80.0f;              // быстрее при наших 15 см/с — поток врёт или дрон унесло
+uint32_t move_until = 0, in_tol_since = 0;
+// Стики к точке удержания; возвращает расстояние до неё.
+float steerToHold(fc::Sticks& s) {
+    const float d = holdDist();
+    if (d <= kMoveTolCm) return d;
+    float bf, br;                                   // ошибка в осях дрона (по текущему курсу)
+    neToBody(hold_n - fc::tm.pos_n, hold_e - fc::tm.pos_e, fc::tm.yaw, bf, br);
+    const float st = constrain(stickForSpeed(min(kMoveKp * d, kMoveVmax)), kStickMin, kStickMax);
+    s.pitch = static_cast<uint16_t>(1500 + lrintf(bf / d * st));
+    s.roll = static_cast<uint16_t>(1500 + lrintf(br / d * st));
+    return d;
+}
+// Держать точку (взлёт после отрыва и висение): полётник держит сам (POS HOLD), ESP — пилот поверх:
+// снесло дальше kDriftCm — подруливает обратно до kMoveTolCm. Нет позиции — только полётник.
+void holdPoint(fc::Sticks& s, uint32_t now) {
+    if (!posValid(now)) { steering = false; return; }
+    if (!steering && holdDist() > kDriftCm && (posSpeed() < kSteerMaxSpeedCms || holdDist() > kDriftHardCm)) {
+        steering = true;
+        Serial.printf("AP drift %.0f cm from hold point -> back\n", holdDist());
+    }
+    if (steering && steerToHold(s) <= kMoveTolCm) steering = false;
+}
+
 int16_t nudge_roll = 0, nudge_pitch = 0, nudge_yaw = 0;
 // Подскок (2026-12-07): взлёт → зависание hop_hold_ms → посадка сама, без кнопок в воздухе.
 // Поправка наклона trim_* (единицы стика, +pitch = вперёд, +roll = вправо) приходит со станции с каждой
@@ -225,10 +358,13 @@ bool takeoff(int32_t alt_cm, uint32_t now) {
     if (!canFly(now) || (phase != kGround && phase != kHover)) return false;
     if (!hoverKnown()) { Serial.println("AP takeoff refused: ap_hover_throttle not read from FC"); return false; }
     target_alt = constrain(alt_cm, 50, kMaxAltCm);
+    alt_reached = false;
     fast_since = 0;
     hop_hold_ms = 0;
     if (phase == kGround) {                         // новый полёт: сначала раскрутка, ноль высоты — в её конце
         hover_sum = hover_n = 0;
+        homeHere();                                 // ноль координат — точка взлёта, оси — куда смотрит дрон
+        steering = false;
         g_sum = 0; g_n = 0;
         Serial.printf(RANGEFINDER_ALT ? "AP takeoff: spool, then ALTHOLD climb to +%ld cm\n"
                                       : "AP takeoff: spool, climb without ALTHOLD to +%ld cm, then ALTHOLD\n", static_cast<long>(target_alt));
@@ -241,6 +377,11 @@ bool takeoff(int32_t alt_cm, uint32_t now) {
 }
 bool hover(uint32_t now) {
     if (!canFly(now) || phase == kGround || phase == kOff) return false;
+    if (kHoldAltOnEsp) {                            // «висеть» = здесь, а не на старой цели
+        target_alt = constrain(rel(), kLandedAltCm, kMaxAltCm);
+        holdHere();
+        steering = false;
+    }
     setPhase(kHover, now);
     return true;
 }
@@ -261,6 +402,28 @@ bool nudge(int16_t roll, int16_t pitch, int16_t yaw, uint16_t ms, uint32_t now) 
     nudge_until = now + ((nudge_roll || nudge_pitch) ? 2 * t : t);
     setPhase(kNudge, now);
     return true;
+}
+// Сдвинуться на fwd/right см (оси — как дрон смотрел при взлёте) от текущей точки удержания. Только лазерный.
+bool move(int16_t fwd_cm, int16_t right_cm, uint32_t now) {
+#if RANGEFINDER_ALT
+    if (!canFly(now) || (phase != kHover && phase != kNudge)) return false;
+    if (!posValid(now)) { Serial.println("AP move refused: no position from Betaflight"); return false; }
+    fwd_cm = constrain(fwd_cm, -kMoveMaxCm, kMoveMaxCm);
+    right_cm = constrain(right_cm, -kMoveMaxCm, kMoveMaxCm);
+    float dn, de;
+    bodyToNe(fwd_cm, right_cm, yaw0, dn, de);       // «вперёд/вправо» — в осях взлёта
+    hold_n += dn;
+    hold_e += de;
+    move_until = now + kMoveBaseMs + kMovePerCmMs * static_cast<uint32_t>(abs(fwd_cm) + abs(right_cm));
+    in_tol_since = 0;
+    steering = false;
+    Serial.printf("AP move fwd %d right %d cm: %.0f cm to target\n", fwd_cm, right_cm, holdDist());
+    setPhase(kNudge, now);
+    return true;
+#else
+    (void)fwd_cm; (void)right_cm; (void)now;
+    return false;
+#endif
 }
 bool land(uint32_t now) {
     if (phase == kSpool) { Serial.println("AP land during spool -> GROUND"); setPhase(kGround, now); return true; }
@@ -296,6 +459,7 @@ bool hop(int32_t alt_cm, uint32_t hold_ms, int16_t pitch_trim, int16_t roll_trim
 
 // Вызывается каждые 20 мс. mesh_ok — есть маршрут до шлюза.
 void tick(uint32_t now, bool mesh_ok) {
+    if (RANGEFINDER_ALT) posWatch(now);
     // Мёртвый выключатель: нет сигнала со страницы — дизарм.
     const bool airborne = phase == kTakeoff || phase == kHover || phase == kNudge || phase == kLand || phase == kClimb || phase == kEmerg;
     if (want_arm && !airborne && !hbWithin(now, kDeadmanGroundMs)) disarm("deadman: no heartbeat from station", kDrDeadman);
@@ -327,6 +491,11 @@ void tick(uint32_t now, bool mesh_ok) {
         }
         if (lost_ms > kMeshGraceMs && phase == kTakeoff) {
             Serial.println("AP link lost (mesh/heartbeat) -> HOVER");
+            setPhase(kHover, now);
+        }
+        if (RANGEFINDER_ALT && lost_ms > kMeshGraceMs && phase == kNudge) {
+            Serial.println("AP link lost during move -> HOVER here");
+            holdHere();
             setPhase(kHover, now);
         }
         if (phase == kHover && lost_ms > kLinkLossHoverMs) {
@@ -410,7 +579,8 @@ void tick(uint32_t now, bool mesh_ok) {
             break;
         }
         const uint32_t t = since(now, phase_since);
-        const uint16_t h = hoverThr() - kSpoolBelowHover;
+        // Лазерный: раскрутка — прямым газом до «висение − 5 %» (ALTHOLD выключен, газ в моторы как есть).
+        const uint16_t h = RANGEFINDER_ALT ? directThr(hoverFrac() - kSpoolBelowFrac) : hoverThr() - kSpoolBelowHover;
         s.throttle = t >= kSpoolMs ? h : static_cast<uint16_t>(kSpoolFromThr + static_cast<int32_t>(h - kSpoolFromThr) * static_cast<int32_t>(t) / static_cast<int32_t>(kSpoolMs));
         if (t >= kSpoolMs) {                        // держим: копим «1 g» датчика с вибрацией моторов
             static uint32_t last_g_ms = 0;
@@ -478,21 +648,36 @@ void tick(uint32_t now, bool mesh_ok) {
         break;
     }
     case kTakeoff: {
-        s.throttle = climbThr();
+        // Лазерный: тот же закон, что в висении — скорость по оставшемуся расстоянию, у цели медленнее,
+        // чтобы цель ALTHOLD Betaflight не убегала вперёд и дрон не проскакивал (2026-12-14).
+        // До отрыва — стик до упора (как в пятницу); от пола — подход к цели с торможением.
+        s.throttle = kHoldAltOnEsp && rel() >= kOffGroundCm ? altThr() : climbThr();
+        if (RANGEFINDER_ALT && rel() >= kOffGroundCm) holdPoint(s, now);   // точку держим и на подъёме
         const bool fast = fc::tm.vario_cms > kClimbTooFastCms;
         if (fast) { if (!fast_since) fast_since = now; } else fast_since = 0;
-        if (rel() >= target_alt || rel() >= kMaxAltCm) setPhase(kHover, now);
+        const bool there = kHoldAltOnEsp ? abs(target_alt - rel()) <= kAltTolCm : rel() >= target_alt;
+        if (there || rel() >= kMaxAltCm) setPhase(kHover, now);
         else if (fast_since && since(now, fast_since) > kTooFastHoldMs) {
             Serial.printf("AP climb too fast (%d cm/s) -> HOVER\n", fc::tm.vario_cms);
             setPhase(kHover, now);
         } else if (since(now, phase_since) > kTakeoffBaseMs + kTakeoffPerCmMs * static_cast<uint32_t>(target_alt)) {
-            Serial.println("AP takeoff timeout -> HOVER");
+            Serial.printf(kHoldAltOnEsp ? "AP takeoff timeout at +%ld cm -> HOVER, ESP keeps pulling to +%ld\n"
+                                        : "AP takeoff timeout at +%ld cm -> HOVER (target +%ld)\n",
+                          static_cast<long>(rel()), static_cast<long>(target_alt));
             setPhase(kHover, now);
         }
         break;
     }
     case kHover:
-        s.throttle = rel() > kMaxAltCm ? descendThr() : hoverThr();
+        if (rel() > kMaxAltCm) s.throttle = descendThr();       // потолок дальномера — важнее цели
+        else if (kHoldAltOnEsp) {
+            s.throttle = altThr();
+            if (!alt_reached && abs(target_alt - rel()) <= kAltTolCm) {
+                alt_reached = true;
+                Serial.printf("AP alt reached +%ld cm (target +%ld)\n", static_cast<long>(rel()), static_cast<long>(target_alt));
+            }
+        } else s.throttle = hoverThr();
+        if (RANGEFINDER_ALT) holdPoint(s, now);
         if (hop_hold_ms && since(now, phase_since) >= hop_hold_ms) {
             Serial.println("AP hop: hold done -> LAND");
             hop_hold_ms = 0;
@@ -504,6 +689,32 @@ void tick(uint32_t now, bool mesh_ok) {
         }
         break;
     case kNudge:
+#if RANGEFINDER_ALT
+    {
+        s.throttle = rel() > kMaxAltCm ? descendThr() : altThr();
+        const float v = posSpeed();
+        if (!posValid(now)) {
+            Serial.println("AP move aborted: no position from Betaflight -> HOVER");
+            holdHere(); setPhase(kHover, now);
+        } else if (v > kOdoInsaneCms) {
+            Serial.printf("AP move aborted: speed %.0f cm/s -> HOVER\n", v);
+            holdHere(); setPhase(kHover, now);
+        } else if (steerToHold(s) <= kMoveTolCm) {
+            if (!in_tol_since) in_tol_since = now;
+            if (since(now, in_tol_since) >= kMoveSettleMs) {
+                Serial.printf("AP move done: fwd %.0f right %.0f cm from takeoff, %.0f cm off target\n", posFwd(), posRight(), holdDist());
+                setPhase(kHover, now);
+            }
+        } else {
+            in_tol_since = 0;
+            if (static_cast<int32_t>(now - move_until) >= 0) {
+                Serial.printf("AP move timeout: %.0f cm off target -> HOVER here\n", holdDist());
+                holdHere(); setPhase(kHover, now);
+            }
+        }
+        break;
+    }
+#endif
         s.throttle = hoverThr();
         if (static_cast<int32_t>(now - nudge_brake_at) < 0) {          // разгон
             s.roll = 1500 + nudge_roll;

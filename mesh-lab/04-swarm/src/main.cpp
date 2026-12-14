@@ -72,7 +72,8 @@ const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 enum : uint8_t { kHello = 1, kData = 2 };
 enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
 enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
-                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12, kHop = 13, kEmergLand = 14 };
+                 kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12, kHop = 13, kEmergLand = 14,
+                 kMove = 15 };                     // MOVE: x — вправо, y — вперёд, см (лазерный, по оптическому потоку)
 enum : uint8_t { kOk = 0, kRejected = 1 };
 enum State : uint8_t { kNoGw = 0, kIdle, kMoving, kHold, kEstopped, kFailsafe };
 const char* const kStateName[] = {"NOGW", "IDLE", "MOVING", "HOLD", "ESTOP", "FAILSAFE"};
@@ -389,6 +390,7 @@ uint8_t execute(const Data& d) {
         return lz::enable(laserLinkOk(millis())) ? kOk : kRejected;
     case kLaserOff: lz::safe("command"); return kOk;
 #endif
+    case kMove: return ap::move(d.y, d.x, millis()) ? kOk : kRejected;
     case kNudge: {
         int16_t yaw; memcpy(&yaw, d.cpath, 2);      // рысканье передаём в cpath (в CMD он не используется)
         return ap::nudge(d.x, d.y, yaw, d.batt_mv, millis()) ? kOk : kRejected;
@@ -485,8 +487,15 @@ void sendFcTelem(uint32_t now) {
     t.ap_phase = static_cast<uint8_t>(ap::phase | (ap::disarm_reason & 7) << 4 | (ap::gas_blocked ? 0x80 : 0));
     t.motor_avg = fc::tm.motor_avg;
     t.hover_motor = ap::hoverMotor();
+#if RANGEFINDER_ALT
+    // Лазерный: барометра в debug нет — на его месте позиция (по оценке Betaflight), см от точки взлёта
+    // в осях взлёта: baro_cm — вперёд, baro_temp — вправо. Станция отличает лазерный по флагу 64.
+    t.baro_cm = static_cast<int16_t>(lrintf(ap::posFwd()));
+    t.baro_temp = static_cast<int16_t>(lrintf(ap::posRight()));
+#else
     t.baro_cm = fc::tm.baro_cm;
     t.baro_temp = fc::tm.baro_temp;
+#endif
     t.acc_z = fc::tm.acc[2];
     t.gas_level = ap::hb_gas;
     t.cpath[1] = static_cast<uint8_t>(fc::tm.rssi > 1023 ? 100 : fc::tm.rssi * 100 / 1023);

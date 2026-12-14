@@ -46,6 +46,13 @@ constexpr uint8_t kMspAltitude = 109;               // высота (см) и в
 constexpr uint8_t kMspMotor = 104;                 // выход на моторы, 1000..2000 — по нему узнаём реальный газ зависания
 constexpr uint8_t kMspRawImu = 102;                 // ускорения (2048 = 1 g) — защита от отрыва при газе на земле
 constexpr uint8_t kMspDebug = 254;                  // debug[0..7]; при debug_mode = BARO: [2] температура (0,01 °C), [3] сырой барометр (см)
+// Наша сборка Betaflight (laser-fc/msp-position.patch): оценка позиции, по которой летит POS HOLD.
+// int16 север, восток (см от точки арма), int16 скорость север, восток (см/с), u8 флаги (1 — позиция есть,
+// 2 — заармлен, 4 — режим POS HOLD), u8 доверие 0..100. Считается только в арме.
+constexpr uint8_t kMspPosition = 199;
+#ifndef RANGEFINDER_ALT
+#define RANGEFINDER_ALT 0
+#endif
 constexpr uint8_t kMspGpsRescue = 135;              // настройки автопилота; байты 12–13 — ap_hover_throttle (проверено на 2026.6.2)
 constexpr uint32_t kCfgPollMs = 2000;
 constexpr uint8_t kMspRc = 105;                     // итоговые каналы (после override) — видно тумблеры пилота
@@ -69,6 +76,9 @@ struct Telemetry {
     int16_t baro_temp = 0;                          // температура барометра, 0,01 °C
     int16_t acc[3] = {};                            // ускорение по осям платы, 2048 = 1 g
     uint32_t acc_ms = 0;                            // когда пришло
+    int16_t pos_n = 0, pos_e = 0, vel_n = 0, vel_e = 0;   // позиция Betaflight: см, см/с (север, восток)
+    uint8_t pos_flags = 0, pos_trust = 0;
+    uint32_t pos_ms = 0;                            // когда пришла
     uint16_t motor_avg = 0;                         // среднее по моторам, 1000..2000 (0 — моторы стоят/нет данных)                            // каналы: roll, pitch, yaw, throttle, aux1..aux4
     uint32_t alt_ms = 0;                            // когда пришла последняя высота
     uint32_t last_ms = 0;                           // когда пришёл последний правильный ответ
@@ -84,9 +94,21 @@ uint8_t size = 0, cmd = 0, crc = 0, got = 0;
 uint8_t buf[64];
 // 20 слотов по 20 мс = 400 мс: ускорение каждые 40 мс; высота, сырой барометр, углы — каждые 200 мс (углы — для
 // блокировки лазера по наклону); статус, моторы, батарея, каналы — раз в 400 мс.
+#if RANGEFINDER_ALT
+// Лазерный (2026-12-14): по кругу «позиция, ускорение, остальное» — позиция и ускорение каждые 60 мс (ускорению
+// защита газа на земле велит быть не старше 150 мс); высота и углы — каждые 180 мс; статус, моторы, батарея,
+// каналы — раз в 720 мс.
+const uint8_t kOrder[] = {kMspPosition, kMspRawImu, kMspAltitude, kMspPosition, kMspRawImu, kMspAttitude,
+                          kMspPosition, kMspRawImu, kMspStatusEx, kMspPosition, kMspRawImu, kMspAltitude,
+                          kMspPosition, kMspRawImu, kMspAttitude, kMspPosition, kMspRawImu, kMspMotor,
+                          kMspPosition, kMspRawImu, kMspAltitude, kMspPosition, kMspRawImu, kMspAttitude,
+                          kMspPosition, kMspRawImu, kMspAnalog, kMspPosition, kMspRawImu, kMspAltitude,
+                          kMspPosition, kMspRawImu, kMspAttitude, kMspPosition, kMspRawImu, kMspRc};
+#else
 const uint8_t kOrder[] = {kMspStatusEx, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu, kMspAttitude, kMspRawImu,
                           kMspMotor, kMspRawImu, kMspAttitude, kMspRawImu, kMspAltitude, kMspRawImu, kMspDebug, kMspRawImu,
                           kMspAnalog, kMspRawImu, kMspRc, kMspRawImu};
+#endif
 uint8_t next = 0;
 uint32_t last_poll = 0, last_cfg = 0;
 uint8_t rescue_raw[32] = {}; uint8_t rescue_n = 0; uint16_t rescue_seq = 0;   // последний ответ 135 целиком
@@ -150,6 +172,16 @@ void handle(uint8_t c, const uint8_t* p, uint8_t n, uint32_t now) {
         if (n < 8) return;
         tm.baro_temp = static_cast<int16_t>(u16(p + 4));
         tm.baro_cm = static_cast<int16_t>(u16(p + 6));
+        break;
+    case kMspPosition:
+        if (n < 10) return;
+        tm.pos_n = static_cast<int16_t>(u16(p));
+        tm.pos_e = static_cast<int16_t>(u16(p + 2));
+        tm.vel_n = static_cast<int16_t>(u16(p + 4));
+        tm.vel_e = static_cast<int16_t>(u16(p + 6));
+        tm.pos_flags = p[8];
+        tm.pos_trust = p[9];
+        tm.pos_ms = now;
         break;
     case kMspRc:
         for (uint8_t i = 0; i < 8 && 2 * i + 1 < n; ++i) tm.rc[i] = u16(p + 2 * i);
