@@ -1,0 +1,42 @@
+{
+  "scenario1_takeoff_hover": {
+    "legacy_spool_rear_front_diff": 0.0992,
+    "new_spool_rear_front_diff": 0.0022,
+    "legacy_max_drift_cm": 42.6,
+    "new_max_drift_cm": 4.9,
+    "new_hover_rms_cm": 3.41,
+    "legacy_max_tilt_deg": 21.9,
+    "new_max_tilt_deg": 3.4,
+    "legacy_vel_lag_ms": 270.0,
+    "new_vel_lag_ms": 60.0,
+    "new_alt_rms_cm": 3.41
+  },
+  "scenario2_precision_mission": {
+    "north_40cm_max_cm": 45.48,
+    "north_40cm_overshoot_cm": 5.48,
+    "east_35cm_max_cm": 40.72,
+    "east_35cm_overshoot_cm": 5.72,
+    "return_home_err_cm": 1.29,
+    "settled_fraction_before_land": 1.0,
+    "landed_cleanly": true,
+    "land_duration_s": 4.61,
+    "land_max_tilt_deg": 2.2
+  },
+  "scenario3_worst_case_resilience": {
+    "max_tilt_deg": 8.25,
+    "post_blackout_err_cm": 2.77,
+    "learned_bias_e_cmss": -34.6,
+    "learned_bias_n_cmss": 0.6,
+    "landed_cleanly": true
+  },
+  "scenario4_mtf01_outdoor": {
+    "max_agl_cm": 184.7,
+    "final_wp_err_cm": 6.64,
+    "landed_cleanly": true
+  },
+  "scenario5_emerg_land": {
+    "disarmed_safely": true,
+    "touchdown_time_s": 2.89,
+    "max_tilt_during_emerg_deg": 2.36
+  }
+}

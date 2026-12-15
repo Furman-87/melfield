@@ -9,3 +9,9 @@ site/storage/*
 
 # сырые логи blackbox (большие бинарники)
 betaflight/blackbox-laser-*/
+
+# Python & PlatformIO build caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.pio/

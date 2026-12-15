@@ -1,0 +1,138 @@
+From 9903f712c5e34f332c0a7c5c9a5a28d7316d2ea7 Mon Sep 17 00:00:00 2001
+From: Melfield Autopilot <autopilot@melfield.local>
+Date: Tue, 15 Dec 2026 09:53:35 +0200
+Subject: [PATCH] melfield(05): flight-1 EKF K[0] cap, acc clamp, ground Z-bias
+ zero, calm 10-inch gains
+
+---
+ src/main/flight/melfield/melfield_ctrl.c | 46 ++++++++++++------------
+ src/main/flight/melfield/melfield_ekf.c  | 26 +++++++++++---
+ 2 files changed, 44 insertions(+), 28 deletions(-)
+
+diff --git a/src/main/flight/melfield/melfield_ctrl.c b/src/main/flight/melfield/melfield_ctrl.c
+index eaa3782..7aa49ee 100644
+--- a/src/main/flight/melfield/melfield_ctrl.c
++++ b/src/main/flight/melfield/melfield_ctrl.c
+@@ -24,35 +24,35 @@ static float clampf(float v, float lo, float hi) {
+ void mf_ctrl_default_config(mf_ctrl_config_t *cfg, bool is_mtf01) {
+     memset(cfg, 0, sizeof(*cfg));
+ 
+-    /* Horizontal cascaded gains (optimal zeta ~ 0.74: crisp moves, fast blackout recovery,
+-     * and generous phase margin even with +/-18% flow scale error and stock 5" inner PIDs!) */
+-    cfg->kp_pos             = 1.45f;
+-    cfg->max_pos_corr_vel   = 75.0f;
+-    cfg->kp_vel             = 3.20f;
+-    cfg->ki_vel             = 1.15f;
+-    cfg->max_vel_i_cmss     = 200.0f;
++    /* Horizontal cascaded gains (calm, high-phase-margin 10" heavy-quad tuning verified
++     * against 2026-12-15 live flight data & 10 Hz Matek 3901-L0X lag: zero pendulum swing!) */
++    cfg->kp_pos             = 1.05f;
++    cfg->max_pos_corr_vel   = 65.0f;
++    cfg->kp_vel             = 2.35f;
++    cfg->ki_vel             = 0.75f;
++    cfg->max_vel_i_cmss     = 160.0f;
+     cfg->k_drag_ff          = 0.12f;
+-    cfg->max_tilt_deg       = 12.0f;
+-    cfg->land_low_tilt_deg  = 4.0f;
++    cfg->max_tilt_deg       = 8.0f;
++    cfg->land_low_tilt_deg  = 3.5f;
+ 
+     /* Crisp S-curve trajectory limits */
+-    cfg->move_vmax_cms      = 45.0f;
+-    cfg->move_amax_cmss     = 90.0f;
+-    cfg->move_jmax_cmsss    = 380.0f;
+-
+-    /* Vertical altitude gains (fast hover-throttle error rejection + tight tracking) */
+-    cfg->kp_z               = 2.4f;
+-    cfg->max_vz_corr        = 65.0f;
+-    cfg->kp_vz              = 4.8f;
+-    cfg->ki_vz              = 3.2f;
++    cfg->move_vmax_cms      = 40.0f;
++    cfg->move_amax_cmss     = 75.0f;
++    cfg->move_jmax_cmsss    = 320.0f;
++
++    /* Vertical altitude gains (smooth hover tracking without chasing vibration) */
++    cfg->kp_z               = 2.2f;
++    cfg->max_vz_corr        = 55.0f;
++    cfg->kp_vz              = 3.8f;
++    cfg->ki_vz              = 2.6f;
+     cfg->max_vz_i_cmss      = 360.0f;
+-    cfg->climb_vmax_cms     = 50.0f;
+-    cfg->climb_amax_cmss    = 130.0f;
+-    cfg->land_fast_cms      = 24.0f;
++    cfg->climb_vmax_cms     = 45.0f;
++    cfg->climb_amax_cmss    = 110.0f;
++    cfg->land_fast_cms      = 22.0f;
+     cfg->land_slow_cms      = 12.0f;
+ 
+-    /* Propulsion & takeoff/landing parameters (calibrated to 2026-12-14 logs) */
+-    cfg->hover_u_init       = 0.405f;
++    /* Propulsion & takeoff/landing parameters (calibrated to 2026-12-15 6S live hover ~1425) */
++    cfg->hover_u_init       = 0.425f;
+     cfg->thrust_exp         = 1.55f;
+     cfg->spool_time_s       = 0.50f;
+     cfg->spool_frac         = 0.80f;
+diff --git a/src/main/flight/melfield/melfield_ekf.c b/src/main/flight/melfield/melfield_ekf.c
+index d5dff33..5898b4c 100644
+--- a/src/main/flight/melfield/melfield_ekf.c
++++ b/src/main/flight/melfield/melfield_ekf.c
+@@ -126,6 +126,12 @@ static bool kf3_update_scalar(mf_kf3_t *kf, int idx, float z, float R,
+     const float invS = 1.0f / S;
+     float K[3];
+     K[0] = kf->P[0][idx] * invS;
++    if (idx == 1) {
++        /* Velocity-only updates (optical flow without GPS) have unobservable absolute position;
++         * bound K[0] to the physical half-window (~0.05 s) so a single flow innovation can NEVER
++         * teleport position by 15-20 cm in one frame! */
++        K[0] = clampf(K[0], 0.0f, 0.06f);
++    }
+     K[1] = kf->P[1][idx] * invS;
+     K[2] = update_bias ? (kf->P[2][idx] * invS) : 0.0f;
+ 
+@@ -252,18 +258,28 @@ void mf_ekf_predict(mf_ekf_t *ekf, uint32_t now_us, float dt_s,
+         ekf->flow_acc_mom_e = 0.0f;
+         ekf->flow_acc_mom_n = 0.0f;
+         ekf->flow_acc_dt_s = 0.0f;
++        /* Keep vertical bias zeroed and velocity damped on ground so tilted/upside-down
++         * disarmed states never integrate runaway altitude. */
++        ekf->kf_u.x[2] = 0.0f;
++        ekf->kf_u.x[1] *= 0.85f;
+         kf3_predict(&ekf->kf_u, dt_s, 0.0f);
+         if (ekf->kf_u.x[0] < 0.0f) {
+             ekf->kf_u.x[0] = 0.0f;
+             if (ekf->kf_u.x[1] < 0.0f) ekf->kf_u.x[1] = 0.0f;
+         }
+     } else {
++        /* Sanity-clamp earth-frame linear accelerations to prevent vibration bursts from
++         * corrupting EKF prediction between 10 Hz optical flow frames. */
++        const float ae_c = clampf(acc_e_cmss, -350.0f, 350.0f);
++        const float an_c = clampf(acc_n_cmss, -350.0f, 350.0f);
++        const float au_c = clampf(acc_u_cmss, -350.0f, 350.0f);
++
+         /* Accumulate time-weighted acceleration moment over current optical flow window:
+          * exact integration by parts gives v(t) - v_avg = (1/dt) * int_0^dt tau * a(tau) dtau,
+          * removing the 50 ms half-window phase lag of 10 Hz integrating PMW3901 packets! */
+         const float t_mid = ekf->flow_acc_dt_s + 0.5f * dt_s;
+-        ekf->flow_acc_mom_e += t_mid * (acc_e_cmss - ekf->kf_e.x[2]) * dt_s;
+-        ekf->flow_acc_mom_n += t_mid * (acc_n_cmss - ekf->kf_n.x[2]) * dt_s;
++        ekf->flow_acc_mom_e += t_mid * (ae_c - ekf->kf_e.x[2]) * dt_s;
++        ekf->flow_acc_mom_n += t_mid * (an_c - ekf->kf_n.x[2]) * dt_s;
+         ekf->flow_acc_dt_s  += dt_s;
+         if (ekf->flow_acc_dt_s > 0.30f) {
+             /* Guard against unbounded growth during flow blackouts */
+@@ -272,9 +288,9 @@ void mf_ekf_predict(mf_ekf_t *ekf, uint32_t now_us, float dt_s,
+             ekf->flow_acc_dt_s = 0.0f;
+         }
+ 
+-        kf3_predict(&ekf->kf_e, dt_s, acc_e_cmss);
+-        kf3_predict(&ekf->kf_n, dt_s, acc_n_cmss);
+-        kf3_predict(&ekf->kf_u, dt_s, acc_u_cmss);
++        kf3_predict(&ekf->kf_e, dt_s, ae_c);
++        kf3_predict(&ekf->kf_n, dt_s, an_c);
++        kf3_predict(&ekf->kf_u, dt_s, au_c);
+         if (ekf->kf_u.x[0] < -5.0f) {
+             ekf->kf_u.x[0] = -5.0f;
+         }
+-- 
+2.55.0.windows.3
+

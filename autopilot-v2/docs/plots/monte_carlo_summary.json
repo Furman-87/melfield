@@ -1,0 +1,183 @@
+{
+  "n_trials": 100,
+  "passed": 74,
+  "failed": 26,
+  "pass_rate_pct": 74.0,
+  "takeoff_drift_cm": {
+    "p50": 10.15,
+    "p95": 17.02,
+    "max": 18.55
+  },
+  "ctrl_hover_rms_cm": {
+    "p50": 3.98,
+    "p95": 6.63,
+    "max": 8.43
+  },
+  "hover_rms_cm": {
+    "p50": 6.5,
+    "p95": 13.72,
+    "max": 15.57
+  },
+  "ctrl_move_err_cm": {
+    "p50": 3.22,
+    "p95": 6.41,
+    "max": 8.02
+  },
+  "move_err_cm": {
+    "p50": 6.93,
+    "p95": 14.66,
+    "max": 18.91
+  },
+  "alt_rms_cm": {
+    "p50": 3.77,
+    "p95": 6.45,
+    "max": 8.49
+  },
+  "max_tilt_deg": {
+    "p50": 6.35,
+    "p95": 8.42,
+    "max": 9.26
+  },
+  "failures": [
+    {
+      "trial": 7,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 12.06,
+      "ctrl_hover_rms_cm": 6.07,
+      "hover_rms_cm": 9.89,
+      "ctrl_move_err_cm": 1.61,
+      "move_err_cm": 3.02,
+      "alt_rms_cm": 2.88,
+      "max_tilt_deg": 9.26,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 10,
+      "stock_pid": true,
+      "passed": false,
+      "takeoff_drift_cm": 14.19,
+      "ctrl_hover_rms_cm": 6.87,
+      "hover_rms_cm": 10.15,
+      "ctrl_move_err_cm": 1.94,
+      "move_err_cm": 6.81,
+      "alt_rms_cm": 5.03,
+      "max_tilt_deg": 4.5,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 15,
+      "stock_pid": true,
+      "passed": false,
+      "takeoff_drift_cm": 18.55,
+      "ctrl_hover_rms_cm": 5.36,
+      "hover_rms_cm": 15.52,
+      "ctrl_move_err_cm": 3.48,
+      "move_err_cm": 12.21,
+      "alt_rms_cm": 3.36,
+      "max_tilt_deg": 6.25,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 22,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 15.49,
+      "ctrl_hover_rms_cm": 7.33,
+      "hover_rms_cm": 13.03,
+      "ctrl_move_err_cm": 4.05,
+      "move_err_cm": 16.39,
+      "alt_rms_cm": 3.56,
+      "max_tilt_deg": 6.77,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 26,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 14.99,
+      "ctrl_hover_rms_cm": 6.05,
+      "hover_rms_cm": 12.19,
+      "ctrl_move_err_cm": 4.92,
+      "move_err_cm": 9.18,
+      "alt_rms_cm": 8.49,
+      "max_tilt_deg": 4.62,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 28,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 16.12,
+      "ctrl_hover_rms_cm": 6.74,
+      "hover_rms_cm": 12.06,
+      "ctrl_move_err_cm": 2.85,
+      "move_err_cm": 10.91,
+      "alt_rms_cm": 3.14,
+      "max_tilt_deg": 6.04,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 31,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 11.72,
+      "ctrl_hover_rms_cm": 3.27,
+      "hover_rms_cm": 5.08,
+      "ctrl_move_err_cm": 6.7,
+      "move_err_cm": 9.04,
+      "alt_rms_cm": 7.62,
+      "max_tilt_deg": 6.45,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 33,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 14.64,
+      "ctrl_hover_rms_cm": 6.02,
+      "hover_rms_cm": 11.89,
+      "ctrl_move_err_cm": 3.75,
+      "move_err_cm": 4.82,
+      "alt_rms_cm": 5.0,
+      "max_tilt_deg": 6.02,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 35,
+      "stock_pid": true,
+      "passed": false,
+      "takeoff_drift_cm": 13.23,
+      "ctrl_hover_rms_cm": 5.84,
+      "hover_rms_cm": 10.7,
+      "ctrl_move_err_cm": 6.76,
+      "move_err_cm": 5.9,
+      "alt_rms_cm": 3.47,
+      "max_tilt_deg": 6.74,
+      "disarmed": true,
+      "tip_over": false
+    },
+    {
+      "trial": 42,
+      "stock_pid": false,
+      "passed": false,
+      "takeoff_drift_cm": 6.76,
+      "ctrl_hover_rms_cm": 2.21,
+      "hover_rms_cm": 2.29,
+      "ctrl_move_err_cm": 4.84,
+      "move_err_cm": 4.53,
+      "alt_rms_cm": 7.51,
+      "max_tilt_deg": 6.28,
+      "disarmed": true,
+      "tip_over": false
+    }
+  ]
+}

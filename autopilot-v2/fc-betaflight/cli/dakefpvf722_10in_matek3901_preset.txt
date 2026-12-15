@@ -1,0 +1,139 @@
+# =============================================================================
+# Melfield Laser Drone (10-inch, 3115 900KV, HQProp 10x5x3)
+# Flight Controller: DAKEFPVF722 | Firmware: Betaflight 2026.6.2 (melfield_ap_v2)
+# Sensors: Matek 3901-L0X (UART4 MSP 115200) | Companion: ESP8266/ESP32 (UART1 MSP)
+# =============================================================================
+# IMPORTANT BEFORE APPLYING:
+# 1. Calibrate accelerometer on a SPIRITED-LEVEL surface (bubble level on motor
+#    mounts, NOT just the floor if legs are uneven!).
+# 2. vbat_scale calibrated against ToolkitRC M7 (6S @ 24.29V vs 35.27V @ scale=160 -> 110).
+#    Re-verify with a multimeter if swapping FC board revision.
+# 3. Inspect CW (M1+M4) vs CCW (M2+M3) motor alignment: 2026-12-14 logs showed
+#    +60..+95 motor unit yaw imbalance (axisI[yaw]=+25). Check arm/motor twist!
+# =============================================================================
+
+batch start
+
+# Features
+feature -RX_SERIAL
+feature RX_MSP
+feature OPTICALFLOW
+feature RANGEFINDER
+feature TELEMETRY
+feature LED_STRIP
+feature OSD
+feature ESC_SENSOR
+
+# Serial ports
+# UART1: Companion ESP8266 (57600 SoftwareSerial) or ESP32 (change to 115200 if ESP32!)
+serial UART1 1 57600 57600 0 115200
+# UART4: Matek 3901-L0X (MSPv2 115200)
+serial UART4 1 115200 57600 0 115200
+
+# AUX Mode Channels (controlled by ESP via MSP_SET_RAW_RC)
+# AUX1 (ch5): ARM         (1700..2100)
+# AUX2 (ch6): ANGLE       (1300..2100)  -- OFF during ground IDLE & SPOOL (prevents I-term windup!)
+# AUX3 (ch7): ALTHOLD     (1700..2100)  -- ON only after clean liftoff
+# AUX4 (ch8): POS HOLD    (1700..2100)  -- ON only after clean liftoff (>= 8 cm AGL)
+aux 0 0 0 1700 2100 0 0
+aux 1 1 1 1300 2100 0 0
+aux 2 3 2 1700 2100 0 0
+aux 4 11 3 1700 2100 0 0
+
+# Propulsion & ESC & Battery Calibration (6S pack, calibrated against ToolkitRC M7)
+set vbat_scale = 110
+set motor_pwm_protocol = DSHOT300
+set motor_idle = 550
+
+# Optical Flow & Rangefinder (Matek 3901-L0X via patched rangefinder_lidarmt.c)
+set rangefinder_hardware = MTF01
+set opticalflow_hardware = MT
+set opticalflow_rotation = 0
+set opticalflow_flip_x = OFF
+# LPF = 0: our patched opticalflow.c uses exact window-integrated gyro de-rotation
+# + event-driven 3-state EKF, so no redundant laggy PT2 LPF is needed!
+set opticalflow_lpf = 0
+
+# Position & Altitude Hold (patched melfield_ap_v2 autopilot)
+set poshold_position_source = OPTICALFLOW_ONLY
+set pos_hold_deadband = 5
+set alt_hold_deadband = 20
+set alt_hold_climb_rate = 6
+set ap_hover_throttle = 1425
+set ap_throttle_min = 1100
+set ap_throttle_max = 1850
+set ap_max_angle = 10
+# Patched autopilot_multirotor.c uses these gains for manual RC POS_HOLD fallback:
+set ap_position_p = 45
+set ap_position_i = 35
+set ap_position_d = 45
+set ap_position_a = 15
+set ap_position_f = 30
+set ap_position_cutoff = 50
+set ap_altitude_p = 40
+set ap_altitude_i = 35
+set ap_altitude_d = 35
+set ap_altitude_f = 30
+
+# Filtering for heavy 10-inch 3115-900KV (motor fundamental 110-125 Hz, 3-blade 330-375 Hz)
+# Without bidirectional DShot (BLHeli_S), use lower LPF cutoffs + tuned dynamic notch!
+set gyro_lpf1_type = PT1
+set gyro_lpf1_static_hz = 120
+set gyro_lpf1_dyn_min_hz = 100
+set gyro_lpf1_dyn_max_hz = 220
+set gyro_lpf2_type = PT1
+set gyro_lpf2_static_hz = 220
+set dyn_notch_count = 3
+set dyn_notch_q = 350
+set dyn_notch_min_hz = 85
+set dyn_notch_max_hz = 400
+set acc_lpf_hz = 10
+
+# Blackbox Diagnostics (use AUTOPILOT_STOP for flights, OPTICALFLOW for bench flow verify)
+set debug_mode = AUTOPILOT_STOP
+set blackbox_sample_rate = 1/4
+
+# 10-inch Heavy Quad Inner-Loop PID Profile 0
+# Cuts inner attitude lag from ~140 ms (stock 5" defaults) down to ~55-65 ms
+# while eliminating the 3.5-5 Hz frame wobble seen in 2026-12-14 logs.
+profile 0
+set pid_at_min_throttle = OFF
+# Battery sag compensation (verify vbat_scale with multimeter first!)
+set vbat_sag_compensation = 100
+set dterm_lpf1_type = PT1
+set dterm_lpf1_dyn_min_hz = 45
+set dterm_lpf1_dyn_max_hz = 90
+set dterm_lpf2_type = PT1
+set dterm_lpf2_static_hz = 95
+
+set p_roll = 68
+set i_roll = 105
+set d_roll = 48
+set d_max_roll = 52
+set f_roll = 0
+
+set p_pitch = 72
+set i_pitch = 110
+set d_pitch = 52
+set d_max_pitch = 56
+set f_pitch = 0
+
+set p_yaw = 65
+set i_yaw = 100
+set d_yaw = 0
+set f_yaw = 0
+
+# Crisp ANGLE inner loop (level P=85 -> ~8.5 deg/s per deg -> ~60 ms attitude time constant!)
+set angle_p_gain = 85
+set angle_feedforward = 0
+set angle_limit = 25
+set angle_earth_ref = 100
+
+set iterm_relax = RP
+set iterm_relax_type = SETPOINT
+set iterm_relax_cutoff = 10
+set anti_gravity_gain = 80
+set simplified_pids_mode = OFF
+
+batch end
+save

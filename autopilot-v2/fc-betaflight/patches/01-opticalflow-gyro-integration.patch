@@ -1,0 +1,226 @@
+From 029b3f6e95b654c20af0e90b2b00c265049bd106 Mon Sep 17 00:00:00 2001
+From: Melfield Autopilot <autopilot@melfield.local>
+Date: Tue, 15 Dec 2026 01:19:03 +0200
+Subject: [PATCH 1/4] melfield(01): window-integrated gyro derotation,
+ actual-dt LPF, calibrated Matek 3901-L0X scale
+
+---
+ .../drivers/rangefinder/rangefinder_lidarmt.c | 13 ++-
+ src/main/flight/imu.c                         | 16 +++
+ src/main/sensors/opticalflow.c                | 99 ++++++++++++-------
+ src/main/sensors/opticalflow.h                |  1 +
+ 4 files changed, 88 insertions(+), 41 deletions(-)
+
+diff --git a/src/main/drivers/rangefinder/rangefinder_lidarmt.c b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+index 3b73f26..4a93642 100644
+--- a/src/main/drivers/rangefinder/rangefinder_lidarmt.c
++++ b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+@@ -43,8 +43,13 @@
+ #define MT_OPTICALFLOW_MIN_RANGE 80  // mm
+ #define MT_OPFLOW_MIN_QUALITY_THRESHOLD 30
+ 
+-// Correct scaling of the flow requires multiplication of the scale factor by 2
+-#define MTF01_OPTICAL_FLOW_SCALE (2 * 100.0f) // Flow rate is at 100cm
++// Melfield: Matek 3901-L0X calibrated scale is ~440 counts/rad (from 2026-12-14 logs);
++// pass -DMELFIELD_SENSOR_MTF01 for MicoAir MTF-01/MTF-01P (200 counts/rad).
++#if defined(MELFIELD_SENSOR_MTF01)
++#define MTF01_OPTICAL_FLOW_SCALE (2.0f * 100.0f)
++#else
++#define MTF01_OPTICAL_FLOW_SCALE (4.4f * 100.0f)
++#endif
+ 
+ static opticalflowData_t opticalflowSensorData = {0};
+ 
+@@ -168,7 +173,9 @@ void mtOpticalflowReceiveNewData(const uint8_t * bufferPtr) {
+ 
+     const bool dtValid = (dt_s > 0.0f && dt_s < 1.0f);
+     const bool rangeValid = (latestRangefinderData->distanceMm >= MT_OPTICALFLOW_MIN_RANGE);
+-    const bool rfFresh = (cmp32(curTime, latestRangefinderData->timestampUs) <= (5000 * deviceConf->delayMs));
++    // Matek 3901-L0X VL53L0X runs at ~30 Hz (33..60 ms jitter), so 50 ms false-tripped
++    // HARDWARE_FAILURE; use 250 ms freshness window.
++    const bool rfFresh = (cmp32(curTime, latestRangefinderData->timestampUs) <= 250000);
+ 
+     opticalflowSensorData.timeStampUs = curTime;
+     opticalflowSensorData.flowDtValid = dtValid;
+diff --git a/src/main/flight/imu.c b/src/main/flight/imu.c
+index 103f8f1..70f00c7 100644
+--- a/src/main/flight/imu.c
++++ b/src/main/flight/imu.c
+@@ -51,6 +51,9 @@
+ #include "sensors/barometer.h"
+ #include "sensors/compass.h"
+ #include "sensors/gyro.h"
++#ifdef USE_OPTICALFLOW
++#include "sensors/opticalflow.h"
++#endif
+ #include "sensors/sensors.h"
+ 
+ #if ENABLE_SIMULATOR_MULTITHREAD
+@@ -806,6 +809,19 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
+         imuCalculateEstimatedAttitude(currentTimeUs);
+         IMU_UNLOCK;
+ 
++#ifdef USE_OPTICALFLOW
++        {
++            static timeUs_t lastFlowGyroUs = 0;
++            if (lastFlowGyroUs != 0) {
++                const int32_t du = cmpTimeUs(currentTimeUs, lastFlowGyroUs);
++                if (du > 0 && du < 50000) {
++                    opticalflowAccumulateGyro((float)du * 1e-6f);
++                }
++            }
++            lastFlowGyroUs = currentTimeUs;
++        }
++#endif
++
+         // Update the throttle correction for angle and supply it to the mixer
+         int throttleAngleCorrection = 0;
+         if (throttleAngleValue
+diff --git a/src/main/sensors/opticalflow.c b/src/main/sensors/opticalflow.c
+index 60be698..c39039a 100644
+--- a/src/main/sensors/opticalflow.c
++++ b/src/main/sensors/opticalflow.c
+@@ -84,6 +84,11 @@ static opticalflow_t opticalflow;
+ static float cosRotAngle = 1.0f;
+ static float sinRotAngle = 0.0f;
+ static pt2Filter_t xFlowLpf, yFlowLpf;
++static float flowLpfLastDtS = 0.0f;
++// Exact body-gyro integrator over the current optical flow packet window [t_prev, t_now]
++static float flowGyroIntRollDeg = 0.0f;
++static float flowGyroIntPitchDeg = 0.0f;
++static float flowGyroIntDtS = 0.0f;
+ 
+ // ======================================================================
+ // =================== Opticalflow Main Functions =======================
+@@ -166,6 +171,20 @@ void opticalflowUpdate(void) {
+     }
+ }
+ 
++void opticalflowAccumulateGyro(float dtS) {
++    if (dtS <= 0.0f || dtS > 0.1f) {
++        return;
++    }
++    flowGyroIntRollDeg  += (float)gyroGetFilteredDownsampled(X) * dtS;
++    flowGyroIntPitchDeg += -(float)gyroGetFilteredDownsampled(Y) * dtS;
++    flowGyroIntDtS      += dtS;
++    if (flowGyroIntDtS > 0.30f) {
++        flowGyroIntRollDeg = 0.0f;
++        flowGyroIntPitchDeg = 0.0f;
++        flowGyroIntDtS = 0.0f;
++    }
++}
++
+ void opticalflowProcess(void) {
+     opticalflowData_t data = {0};
+     uint32_t deltaTimeUs = 0;
+@@ -177,53 +196,57 @@ void opticalflowProcess(void) {
+     if (deltaTimeUs != 0) { // New data
+         vector2_t raw = data.flowRate;
+         vector2_t processed;
+-        uint8_t delayedGyroSampleIndex;
+ 
++        // Rotate ONLY sensor-frame raw flow into body frame (Left+, Fwd+)
+         applySensorRotation(&processed, &raw);
+ 
+-        // Attenuate the optical flow when body rotation is detected
+-        // There is a delay between a detected gyro motion and this
+-        // being seen in the optical flow output
+-        static uint8_t gyroSampleIndex = 0;
+-        static float rollRate[MAX_GYRO_SAMPLE_DELAY];
+-        static float pitchRate[MAX_GYRO_SAMPLE_DELAY];
+-
+-        const uint8_t sampleDelay = (uint8_t)constrain((int)opticalflow.dev.gyroSampleDelay, 1, MAX_GYRO_SAMPLE_DELAY);
+-        gyroSampleIndex = (gyroSampleIndex + 1) % sampleDelay;
+-        rollRate[gyroSampleIndex] = (float)gyroGetFilteredDownsampled(X);
+-        pitchRate[gyroSampleIndex] = -(float)gyroGetFilteredDownsampled(Y);
+-        delayedGyroSampleIndex = (gyroSampleIndex + 1) % sampleDelay;
+-        vector2_t delayedGyroRaw = {{
+-            rollRate[delayedGyroSampleIndex],
+-            pitchRate[delayedGyroSampleIndex]
+-        }};
+-        vector2_t delayedGyroRotated;
+-        applySensorRotation(&delayedGyroRotated, &delayedGyroRaw);
+-
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 0, lrintf(processed.x * 1000));
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 1, lrintf(processed.y * 1000));
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 2, lrintf(DEGREES_TO_RADIANS(delayedGyroRotated.x) * 1000));
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 3, lrintf(DEGREES_TO_RADIANS(delayedGyroRotated.y) * 1000));
+-
+-        // Subtract the rate of body rotation (converted from dps to rad/s) from the
+-        // optical flow
+-        processed.x -= DEGREES_TO_RADIANS(delayedGyroRotated.x);
+-        processed.y -= DEGREES_TO_RADIANS(delayedGyroRotated.y);
++        // Compute exact window-averaged body gyro rate over [t_prev, t_now].
++        // Replaces Betaflight's 7-slot gyroSampleDelay ring buffer (which was 610 ms stale
++        // on 10 Hz Matek 3901-L0X) AND avoids wrongly rotating body gyro by sensor mounting angle!
++        float avgGyroRollDps = (float)gyroGetFilteredDownsampled(X);
++        float avgGyroPitchDps = -(float)gyroGetFilteredDownsampled(Y);
++        if (flowGyroIntDtS > 0.002f) {
++            avgGyroRollDps  = flowGyroIntRollDeg / flowGyroIntDtS;
++            avgGyroPitchDps = flowGyroIntPitchDeg / flowGyroIntDtS;
++        }
++        flowGyroIntRollDeg = 0.0f;
++        flowGyroIntPitchDeg = 0.0f;
++        flowGyroIntDtS = 0.0f;
++
++        DEBUG_SET(DEBUG_OPTICALFLOW, 0, lrintf(processed.x * 1000.0f));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 1, lrintf(processed.y * 1000.0f));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 2, lrintf(DEGREES_TO_RADIANS(avgGyroRollDps) * 1000.0f));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 3, lrintf(DEGREES_TO_RADIANS(avgGyroPitchDps) * 1000.0f));
++
++        // Subtract exact window-averaged body rotation rate (rad/s)
++        processed.x -= DEGREES_TO_RADIANS(avgGyroRollDps);
++        processed.y -= DEGREES_TO_RADIANS(avgGyroPitchDps);
+ 
+         // For large rates of body rotation the velocity will be unreliable, so zero
+-        if (fabsf(delayedGyroRotated.x) > ROTATION_GYRO_LIMIT) {
+-            processed.x = 0;
++        if (fabsf(avgGyroRollDps) > ROTATION_GYRO_LIMIT) {
++            processed.x = 0.0f;
+         }
+-        if (fabsf(delayedGyroRotated.y) > ROTATION_GYRO_LIMIT) {
+-            processed.y = 0;
++        if (fabsf(avgGyroPitchDps) > ROTATION_GYRO_LIMIT) {
++            processed.y = 0.0f;
++        }
++        DEBUG_SET(DEBUG_OPTICALFLOW, 4, lrintf(processed.x * 1000.0f));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 5, lrintf(processed.y * 1000.0f));
++
++        // Recompute PT2 LPF gain for actual packet period dt (fixes 10x mis-timed LPF on 10 Hz Matek!)
++        if (opticalflowConfig()->flow_lpf != 0 && deltaTimeUs > 2000 && deltaTimeUs < 250000) {
++            const float actualDtS = (float)deltaTimeUs * 1e-6f;
++            if (fabsf(actualDtS - flowLpfLastDtS) > 0.005f) {
++                const float flowCutoffHz = (float)opticalflowConfig()->flow_lpf / 100.0f;
++                const float flowGain = pt2FilterGain(flowCutoffHz, actualDtS);
++                pt2FilterUpdateCutoff(&xFlowLpf, flowGain);
++                pt2FilterUpdateCutoff(&yFlowLpf, flowGain);
++                flowLpfLastDtS = actualDtS;
++            }
+         }
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 4, lrintf(processed.x * 1000));
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 5, lrintf(processed.y * 1000));
+-
+         applyLPF(&processed);
+ 
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 6, lrintf(processed.x * 1000));
+-        DEBUG_SET(DEBUG_OPTICALFLOW, 7, lrintf(processed.y * 1000));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 6, lrintf(processed.x * 1000.0f));
++        DEBUG_SET(DEBUG_OPTICALFLOW, 7, lrintf(processed.y * 1000.0f));
+ 
+         opticalflow.rawFlowRates = raw;
+         opticalflow.processedFlowRates = processed;
+diff --git a/src/main/sensors/opticalflow.h b/src/main/sensors/opticalflow.h
+index 655f48a..3d3a22a 100644
+--- a/src/main/sensors/opticalflow.h
++++ b/src/main/sensors/opticalflow.h
+@@ -54,6 +54,7 @@ typedef struct opticalflow_s {
+ bool opticalflowInit(void);
+ 
+ void opticalflowUpdate(void);
++void opticalflowAccumulateGyro(float dtS);
+ bool isOpticalflowHealthy(void);
+ void opticalflowProcess(void);
+ const opticalflow_t * getOpticalFlowData(void);
+-- 
+2.55.0.windows.3
+

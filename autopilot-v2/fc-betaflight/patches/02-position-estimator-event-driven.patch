@@ -1,0 +1,71 @@
+From 999ae47edcd8c7e0f794e65e06a5bb6eb8841385 Mon Sep 17 00:00:00 2001
+From: Melfield Autopilot <autopilot@melfield.local>
+Date: Tue, 15 Dec 2026 01:19:20 +0200
+Subject: [PATCH 2/4] melfield(02): event-driven optical flow KF fusion
+ (eliminates 100 Hz stale hammering)
+
+---
+ src/main/flight/position_estimator.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/main/flight/position_estimator.c b/src/main/flight/position_estimator.c
+index 2d98b52..8dda2c1 100644
+--- a/src/main/flight/position_estimator.c
++++ b/src/main/flight/position_estimator.c
+@@ -185,6 +185,9 @@ static float qaccelXY = Q_ACCEL_XY; // value to use for QAccel
+ 
+ static timeUs_t lastXYMeasurementUs = 0;
+ static timeUs_t lastZMeasurementUs = 0;
++#ifdef USE_OPTICALFLOW
++static uint32_t lastFlowTimeStampUs = 0;
++#endif
+ 
+ static sensorCalEntry_t zCal[CAL_Z_COUNT];
+ 
+@@ -241,6 +244,9 @@ void positionEstimatorInit(void)
+     xyEnabled = false;
+     lastXYMeasurementUs = 0;
+     lastZMeasurementUs = 0;
++#ifdef USE_OPTICALFLOW
++    lastFlowTimeStampUs = 0;
++#endif
+ 
+ #ifdef USE_GPS
+     gpsStamp = 0;
+@@ -272,6 +278,9 @@ void positionEstimatorEnableXY(bool enable)
+         estimate.velocity.v[ENU_N] = 0.0f;
+         lastXYMeasurementUs = 0;
+         estimate.isValidXY = false;
++#ifdef USE_OPTICALFLOW
++        lastFlowTimeStampUs = 0;
++#endif
+ #ifdef USE_GPS
+         // Clear before recapture: a stale origin from a prior XY session must
+         // not survive into a new one, otherwise the late-capture path (see
+@@ -534,6 +543,13 @@ static void feedOpticalFlowMeasurements(timeUs_t nowUs)
+         return;
+     }
+ 
++    // Melfield: event-driven fusion — update KF EXACTLY ONCE per new optical flow packet!
++    // Prevents 10x stale-sample hammering at 100 Hz with 10 Hz Matek 3901-L0X.
++    if (flow->timeStampUs == 0 || flow->timeStampUs == lastFlowTimeStampUs) {
++        return;
++    }
++    lastFlowTimeStampUs = flow->timeStampUs;
++
+     const float flowR = opticalFlowR(flow->quality);
+     if (flowR < 0.0f) {
+         return;  // quality too low
+@@ -732,6 +748,9 @@ void positionEstimatorResetXY(void)
+     estimate.velocity.v[ENU_N] = 0.0f;
+     estimate.isValidXY = false;
+     lastXYMeasurementUs = 0;
++#ifdef USE_OPTICALFLOW
++    lastFlowTimeStampUs = 0;
++#endif
+ #ifdef USE_GPS
+     gpsArmLocationSet = false;
+     if (sensors(SENSOR_GPS) && STATE(GPS_FIX)) {
+-- 
+2.55.0.windows.3
+

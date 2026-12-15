@@ -1,0 +1,93 @@
+From c7308ebbbf5d6fb02d63a18a02076625c54e9908 Mon Sep 17 00:00:00 2001
+From: Melfield Autopilot <autopilot@melfield.local>
+Date: Tue, 15 Dec 2026 01:20:49 +0200
+Subject: [PATCH 4/4] melfield(04): add MSP 197 SET_TARGET, 198 DIAG, and
+ 18-byte 199 POSITION protocol
+
+---
+ src/main/msp/msp.c          | 32 ++++++++++++++++++++++++++++++++
+ src/main/msp/msp_protocol.h | 11 +++++++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/src/main/msp/msp.c b/src/main/msp/msp.c
+index 61d49bf..a2b0d92 100644
+--- a/src/main/msp/msp.c
++++ b/src/main/msp/msp.c
+@@ -89,6 +89,9 @@
+ #include "flight/pid.h"
+ #include "flight/pid_init.h"
+ #include "flight/position.h"
++#ifndef USE_WING
++#include "flight/melfield/melfield_bf_bridge.h"
++#endif
+ #include "flight/rpm_filter.h"
+ #include "flight/servos.h"
+ 
+@@ -1245,6 +1248,22 @@ case MSP_NAME:
+         sbufWriteString(dst, pilotConfig()->craftName);
+         break;
+ 
++#ifndef USE_WING
++    case MSP_MELFIELD_POSITION: {
++        mf_msp_position_t posMsg;
++        melfieldBridgeFillMspPosition(&posMsg);
++        sbufWriteData(dst, &posMsg, sizeof(posMsg));
++        break;
++    }
++
++    case MSP_MELFIELD_DIAG: {
++        mf_msp_diag_t diagMsg;
++        melfieldBridgeFillMspDiag(&diagMsg);
++        sbufWriteData(dst, &diagMsg, sizeof(diagMsg));
++        break;
++    }
++#endif
++
+ #ifdef USE_SERVOS
+     case MSP_SERVO:
+         sbufWriteData(dst, &servo, MAX_SUPPORTED_SERVOS * 2);
+@@ -2937,6 +2956,19 @@ RAM_CODE static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t
+         }
+ #endif
+         break;
++#ifndef USE_WING
++    case MSP_MELFIELD_SET_TARGET: {
++        if (dataSize < sizeof(mf_msp_set_target_t)) {
++            return MSP_RESULT_ERROR;
++        }
++        uint8_t payload[sizeof(mf_msp_set_target_t)];
++        sbufReadData(src, payload, sizeof(payload));
++        if (!melfieldBridgeHandleSetTarget(payload, sizeof(payload))) {
++            return MSP_RESULT_ERROR;
++        }
++        break;
++    }
++#endif
+ #if defined(USE_ACC)
+     case MSP_SET_ACC_TRIM:
+         accelerometerConfigMutable()->accelerometerTrims.values.pitch = sbufReadU16(src);
+diff --git a/src/main/msp/msp_protocol.h b/src/main/msp/msp_protocol.h
+index 203bb5b..69c5b50 100644
+--- a/src/main/msp/msp_protocol.h
++++ b/src/main/msp/msp_protocol.h
+@@ -232,6 +232,17 @@
+ #define MSP_SET_OSD_CANVAS              188  // in message:  Set OSD canvas size COLSxROWS
+ #define MSP_OSD_CANVAS                  189  // out message: Get OSD canvas size COLSxROWS
+ 
++// Melfield Autopilot v2 commands (197-199: unused in Betaflight 2026.6.2)
++#ifndef MSP_MELFIELD_SET_TARGET
++#define MSP_MELFIELD_SET_TARGET         197U // in message:  Direct 3D ENU setpoint & mission command (12B)
++#endif
++#ifndef MSP_MELFIELD_DIAG
++#define MSP_MELFIELD_DIAG               198U // out message: EKF bias, rangefinder, preflight diagnostics (16B)
++#endif
++#ifndef MSP_MELFIELD_POSITION
++#define MSP_MELFIELD_POSITION           199U // out message: Extended ENU pose, AGL, phase, hover PWM (18B)
++#endif
++
+ // Set commands (200-229)
+ #define MSP_SET_RAW_RC                  200  // in message:  8 rc chan
+ #define MSP_SET_RAW_GPS                 201  // in message:  Fix, numsat, lat, lon, alt, speed
+-- 
+2.55.0.windows.3
+

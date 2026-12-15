@@ -1,0 +1,114 @@
+# =============================================================================
+# Melfield Laser Drone (10-inch, 3115 900KV, HQProp 10x5x3)
+# Upgrade Preset: MicoAir MTF-01 / MTF-01P (100 Hz Optical Flow + 8-12 m Outdoor LiDAR)
+# Flight Controller: DAKEFPVF722 | Firmware: Betaflight 2026.6.2 (melfield_ap_v2)
+# =============================================================================
+# Differences vs Matek 3901-L0X preset:
+#  - MTF-01 sends 100 Hz flow + LiDAR packets (range up to 8 m; MTF-01P up to 12 m).
+#  - Build firmware with -DMELFIELD_SENSOR_MTF01=1 (sets optical flow scale = 200.0f
+#    instead of Matek 3901-L0X's 440.0f; or configure via melfield build flag).
+#  - Ceiling raised to 250 cm AGL; outdoor sunlight LiDAR operation supported.
+# =============================================================================
+
+batch start
+
+feature -RX_SERIAL
+feature RX_MSP
+feature OPTICALFLOW
+feature RANGEFINDER
+feature TELEMETRY
+feature LED_STRIP
+feature OSD
+feature ESC_SENSOR
+
+# UART1: ESP32 companion (115200 hardware UART) or ESP8266 (57600)
+serial UART1 1 115200 57600 0 115200
+# UART4: MicoAir MTF-01 / MTF-01P set to MSP output mode at 115200 baud
+serial UART4 1 115200 57600 0 115200
+
+aux 0 0 0 1700 2100 0 0
+aux 1 1 1 1300 2100 0 0
+aux 2 3 2 1700 2100 0 0
+aux 4 11 3 1700 2100 0 0
+
+set motor_pwm_protocol = DSHOT300
+set vbat_scale = 110
+set motor_idle = 550
+
+set rangefinder_hardware = MTF01
+set opticalflow_hardware = MT
+set opticalflow_rotation = 0
+set opticalflow_flip_x = OFF
+set opticalflow_lpf = 0
+
+set poshold_position_source = OPTICALFLOW_ONLY
+set pos_hold_deadband = 5
+set alt_hold_deadband = 20
+set alt_hold_climb_rate = 10
+set ap_hover_throttle = 1405
+set ap_throttle_min = 1100
+set ap_throttle_max = 1850
+set ap_max_angle = 15
+set ap_position_p = 55
+set ap_position_i = 40
+set ap_position_d = 50
+set ap_position_a = 15
+set ap_position_f = 30
+set ap_position_cutoff = 50
+set ap_altitude_p = 45
+set ap_altitude_i = 35
+set ap_altitude_d = 35
+set ap_altitude_f = 30
+
+set gyro_lpf1_type = PT1
+set gyro_lpf1_static_hz = 120
+set gyro_lpf1_dyn_min_hz = 100
+set gyro_lpf1_dyn_max_hz = 220
+set gyro_lpf2_type = PT1
+set gyro_lpf2_static_hz = 220
+set dyn_notch_count = 3
+set dyn_notch_q = 350
+set dyn_notch_min_hz = 85
+set dyn_notch_max_hz = 400
+set acc_lpf_hz = 100
+set debug_mode = AUTOPILOT_STOP
+set blackbox_sample_rate = 1/4
+
+profile 0
+set pid_at_min_throttle = OFF
+set vbat_sag_compensation = 100
+set dterm_lpf1_type = PT1
+set dterm_lpf1_dyn_min_hz = 45
+set dterm_lpf1_dyn_max_hz = 90
+set dterm_lpf2_type = PT1
+set dterm_lpf2_static_hz = 95
+
+set p_roll = 68
+set i_roll = 105
+set d_roll = 48
+set d_max_roll = 52
+set f_roll = 0
+
+set p_pitch = 72
+set i_pitch = 110
+set d_pitch = 52
+set d_max_pitch = 56
+set f_pitch = 0
+
+set p_yaw = 65
+set i_yaw = 100
+set d_yaw = 0
+set f_yaw = 0
+
+set angle_p_gain = 85
+set angle_feedforward = 0
+set angle_limit = 25
+set angle_earth_ref = 100
+set iterm_relax = RP
+set iterm_relax_type = SETPOINT
+set iterm_relax_cutoff = 10
+set anti_gravity_gain = 80
+set simplified_pids_mode = OFF
+
+batch end
+save

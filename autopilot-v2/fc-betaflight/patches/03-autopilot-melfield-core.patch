@@ -1,0 +1,2429 @@
+From 000fe163e2c216495dac541302f5c2d63707b232 Mon Sep 17 00:00:00 2001
+From: Melfield Autopilot <autopilot@melfield.local>
+Date: Tue, 15 Dec 2026 01:20:29 +0200
+Subject: [PATCH 3/4] melfield(03): integrate C11 3-state EKF, S-curve
+ trajectory, and cascaded autopilot core
+
+---
+ mk/source.mk                                  |   4 +
+ .../drivers/rangefinder/rangefinder_lidarmt.c |   9 +
+ src/main/flight/autopilot_multirotor.c        |   5 +
+ src/main/flight/imu.c                         |  11 +-
+ src/main/flight/melfield/melfield_bf_bridge.c | 258 +++++++
+ src/main/flight/melfield/melfield_bf_bridge.h |  44 ++
+ src/main/flight/melfield/melfield_ctrl.c      | 685 ++++++++++++++++++
+ src/main/flight/melfield/melfield_ctrl.h      | 150 ++++
+ src/main/flight/melfield/melfield_ekf.c       | 477 ++++++++++++
+ src/main/flight/melfield/melfield_ekf.h       | 138 ++++
+ src/main/flight/melfield/melfield_protocol.h  | 109 +++
+ src/main/flight/melfield/melfield_traj.c      | 184 +++++
+ src/main/flight/melfield/melfield_traj.h      |  64 ++
+ src/main/flight/pid.c                         |  21 +-
+ src/main/flight/pos_hold_multirotor.c         |  14 +
+ src/main/flight/position_estimator.c          |  11 +
+ 16 files changed, 2181 insertions(+), 3 deletions(-)
+ create mode 100644 src/main/flight/melfield/melfield_bf_bridge.c
+ create mode 100644 src/main/flight/melfield/melfield_bf_bridge.h
+ create mode 100644 src/main/flight/melfield/melfield_ctrl.c
+ create mode 100644 src/main/flight/melfield/melfield_ctrl.h
+ create mode 100644 src/main/flight/melfield/melfield_ekf.c
+ create mode 100644 src/main/flight/melfield/melfield_ekf.h
+ create mode 100644 src/main/flight/melfield/melfield_protocol.h
+ create mode 100644 src/main/flight/melfield/melfield_traj.c
+ create mode 100644 src/main/flight/melfield/melfield_traj.h
+
+diff --git a/mk/source.mk b/mk/source.mk
+index 5dd11e1..30ed367 100644
+--- a/mk/source.mk
++++ b/mk/source.mk
+@@ -168,6 +168,10 @@ COMMON_SRC = \
+             flight/alt_hold_wing.c \
+             flight/autopilot_multirotor.c \
+             flight/autopilot_wing.c \
++            flight/melfield/melfield_ekf.c \
++            flight/melfield/melfield_traj.c \
++            flight/melfield/melfield_ctrl.c \
++            flight/melfield/melfield_bf_bridge.c \
+             flight/dyn_notch_filter.c \
+             flight/failsafe.c \
+             flight/flight_plan_capture.c \
+diff --git a/src/main/drivers/rangefinder/rangefinder_lidarmt.c b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+index 4a93642..99e63f1 100644
+--- a/src/main/drivers/rangefinder/rangefinder_lidarmt.c
++++ b/src/main/drivers/rangefinder/rangefinder_lidarmt.c
+@@ -39,6 +39,9 @@
+ #include "sensors/rangefinder.h"
+ 
+ #include "drivers/opticalflow/opticalflow.h"
++#ifndef USE_WING
++#include "flight/melfield/melfield_bf_bridge.h"
++#endif
+ 
+ #define MT_OPTICALFLOW_MIN_RANGE 80  // mm
+ #define MT_OPFLOW_MIN_QUALITY_THRESHOLD 30
+@@ -112,6 +115,9 @@ void mtRangefinderReceiveNewData(const uint8_t * bufferPtr) {
+     rfSensorData.distanceMm = pkt->distanceMm;
+     rfSensorData.timestampUs = micros();
+     hasRFNewData = true;
++#ifndef USE_WING
++    melfieldBridgeOnRangefinder(rfSensorData.timestampUs, pkt->distanceMm);
++#endif
+ }
+ 
+ const MTRangefinderConfig* getMTRangefinderDeviceConf(rangefinderType_e mtRangefinderToUse) {
+@@ -181,6 +187,9 @@ void mtOpticalflowReceiveNewData(const uint8_t * bufferPtr) {
+     opticalflowSensorData.flowDtValid = dtValid;
+     opticalflowSensorData.rangeValid  = rangeValid && rfFresh;
+     opticalflowSensorData.flowValid   = dtValid;
++#ifndef USE_WING
++    melfieldBridgeOnOpticalFlow(curTime, pkt->motionX, pkt->motionY, pkt->quality);
++#endif
+ 
+     if (dtValid) {
+         opticalflowSensorData.flowRate.x = (float)pkt->motionX / MTF01_OPTICAL_FLOW_SCALE / dt_s;
+diff --git a/src/main/flight/autopilot_multirotor.c b/src/main/flight/autopilot_multirotor.c
+index 559725d..46757ba 100644
+--- a/src/main/flight/autopilot_multirotor.c
++++ b/src/main/flight/autopilot_multirotor.c
+@@ -47,6 +47,7 @@
+ #ifdef USE_POSITION_HOLD
+ #include "flight/pos_hold.h"
+ #endif
++#include "flight/melfield/melfield_bf_bridge.h"
+ 
+ // DEBUG_AUTOPILOT_PID each parameter on the axis set by gyro_filter_debug_axis
+ // 0 - VelocityError cm/s
+@@ -257,6 +258,7 @@ void autopilotInit(void)
+     disableYawControl();
+     apYawRateLimitDps = 0.0f;
+     positionNavInit();
++    melfieldBridgeInit();
+ }
+ 
+ void resetAltitudeControl(void)
+@@ -1020,6 +1022,9 @@ bool isBelowLandingAltitude(void)
+ 
+ float getAutopilotThrottle(void)
+ {
++    if (melfieldBridgeIsActive()) {
++        return melfieldBridgeGetThrottle();
++    }
+     return throttleOut;
+ }
+ 
+diff --git a/src/main/flight/imu.c b/src/main/flight/imu.c
+index 70f00c7..9797731 100644
+--- a/src/main/flight/imu.c
++++ b/src/main/flight/imu.c
+@@ -54,6 +54,9 @@
+ #ifdef USE_OPTICALFLOW
+ #include "sensors/opticalflow.h"
+ #endif
++#ifndef USE_WING
++#include "flight/melfield/melfield_bf_bridge.h"
++#endif
+ #include "sensors/sensors.h"
+ 
+ #if ENABLE_SIMULATOR_MULTITHREAD
+@@ -815,7 +818,13 @@ void imuUpdateAttitude(timeUs_t currentTimeUs)
+             if (lastFlowGyroUs != 0) {
+                 const int32_t du = cmpTimeUs(currentTimeUs, lastFlowGyroUs);
+                 if (du > 0 && du < 50000) {
+-                    opticalflowAccumulateGyro((float)du * 1e-6f);
++                    const float dtS = (float)du * 1e-6f;
++                    opticalflowAccumulateGyro(dtS);
++#ifndef USE_WING
++                    melfieldBridgeOnGyroSample((float)gyroGetFilteredDownsampled(X),
++                                               (float)gyroGetFilteredDownsampled(Y),
++                                               dtS);
++#endif
+                 }
+             }
+             lastFlowGyroUs = currentTimeUs;
+diff --git a/src/main/flight/melfield/melfield_bf_bridge.c b/src/main/flight/melfield/melfield_bf_bridge.c
+new file mode 100644
+index 0000000..4281cf7
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_bf_bridge.c
+@@ -0,0 +1,258 @@
++/*
++ * Melfield Autopilot v2 — Betaflight 2026.6.2 Integration Bridge Implementation
++ */
++#include <math.h>
++#include <string.h>
++
++#include "platform.h"
++
++#include "common/maths.h"
++#include "drivers/time.h"
++#include "fc/core.h"
++#include "fc/rc.h"
++#include "fc/runtime_config.h"
++#include "flight/imu.h"
++#include "flight/pid.h"
++#include "flight/position_estimator.h"
++#include "pg/autopilot.h"
++#include "rx/rx.h"
++#include "sensors/acceleration.h"
++#include "sensors/opticalflow.h"
++
++#include "flight/melfield/melfield_ctrl.h"
++#include "flight/melfield/melfield_bf_bridge.h"
++
++static mf_autopilot_t s_mf_ap;
++static mf_ctrl_output_t s_mf_out;
++static bool s_mf_initialized = false;
++static bool s_mf_companion_active = false;
++static timeUs_t s_mf_last_step_us = 0;
++
++static float getMinCheckPwm(void)
++{
++    const float mc = (float)rxConfig()->mincheck;
++    return (mc > (float)PWM_RANGE_MIN) ? mc : (float)PWM_RANGE_MIN;
++}
++
++void melfieldBridgeInit(void)
++{
++    mf_ctrl_config_t ctrlCfg;
++    mf_ekf_config_t ekfCfg;
++
++#if defined(MELFIELD_SENSOR_MTF01)
++    const bool isMtf01 = true;
++#else
++    const bool isMtf01 = false;
++#endif
++
++    mf_ctrl_default_config(&ctrlCfg, isMtf01);
++    mf_ekf_default_config(&ekfCfg, isMtf01);
++
++#ifdef USE_OPTICALFLOW
++    ekfCfg.flow_rot_deg = (float)opticalflowConfig()->rotation;
++    ekfCfg.flow_flip_x  = (opticalflowConfig()->flip_x != 0);
++#endif
++
++#if defined(USE_POSITION_HOLD) || defined(USE_ALTITUDE_HOLD)
++    const uint16_t hoverPwm = autopilotConfig()->hoverThrottle;
++    if (hoverPwm >= 1150U && hoverPwm <= 1750U) {
++        const float minPwm = getMinCheckPwm();
++        ctrlCfg.hover_u_init = constrainf(((float)hoverPwm - minPwm) / ((float)PWM_RANGE_MAX - minPwm), 0.22f, 0.68f);
++    }
++    if (autopilotConfig()->maxAngle >= 5 && autopilotConfig()->maxAngle <= 25) {
++        ctrlCfg.max_tilt_deg = fminf(ctrlCfg.max_tilt_deg, (float)autopilotConfig()->maxAngle);
++    }
++#endif
++
++    mf_autopilot_init(&s_mf_ap, &ctrlCfg, &ekfCfg);
++    memset(&s_mf_out, 0, sizeof(s_mf_out));
++    s_mf_companion_active = false;
++    s_mf_last_step_us = 0;
++    s_mf_initialized = true;
++}
++
++void melfieldBridgeOnGyroSample(float rollDps, float pitchDps, float dtS)
++{
++    if (!s_mf_initialized) {
++        return;
++    }
++    mf_ekf_accumulate_gyro(&s_mf_ap.ekf, rollDps, pitchDps, dtS);
++}
++
++void melfieldBridgeOnRangefinder(uint32_t nowUs, int32_t distanceMm)
++{
++    if (!s_mf_initialized) {
++        return;
++    }
++    const float rollDeg  = (float)attitude.values.roll * 0.1f;
++    const float pitchDeg = (float)attitude.values.pitch * 0.1f;
++    const bool captureZero = (!ARMING_FLAG(ARMED)) || (s_mf_ap.phase == MF_PHASE_IDLE);
++    mf_ekf_on_rangefinder(&s_mf_ap.ekf, nowUs, distanceMm, rollDeg, pitchDeg, captureZero);
++}
++
++void melfieldBridgeOnOpticalFlow(uint32_t nowUs, int32_t motionX, int32_t motionY, uint8_t quality255)
++{
++    if (!s_mf_initialized) {
++        return;
++    }
++    const float rollDeg  = (float)attitude.values.roll * 0.1f;
++    const float pitchDeg = (float)attitude.values.pitch * 0.1f;
++    const float yawDeg   = (float)attitude.values.yaw * 0.1f;
++    mf_ekf_on_opticalflow(&s_mf_ap.ekf, nowUs, motionX, motionY, quality255,
++                          rollDeg, pitchDeg, yawDeg);
++}
++
++void melfieldBridgeUpdate100Hz(timeUs_t currentTimeUs,
++                               float accEastCmss, float accNorthCmss, float accUpCmss)
++{
++    if (!s_mf_initialized) {
++        melfieldBridgeInit();
++    }
++
++    float dtS = 0.01f;
++    if (s_mf_last_step_us != 0) {
++        const int32_t du = cmpTimeUs(currentTimeUs, s_mf_last_step_us);
++        if (du > 1000 && du < 100000) {
++            dtS = (float)du * 1e-6f;
++        }
++    }
++    s_mf_last_step_us = currentTimeUs;
++
++    const bool armed = ARMING_FLAG(ARMED);
++    if (!armed) {
++        s_mf_companion_active = false;
++    }
++
++    /* Human pilot stick override safety: deflecting roll/pitch sticks > 15% immediately
++     * cancels companion autonomous takeover and returns control to normal Betaflight modes! */
++    if (s_mf_companion_active &&
++        (getRcDeflectionAbs(FD_ROLL) > 0.15f || getRcDeflectionAbs(FD_PITCH) > 0.15f)) {
++        s_mf_companion_active = false;
++        mf_autopilot_reset(&s_mf_ap);
++    }
++
++    const float rollDeg  = (float)attitude.values.roll * 0.1f;
++    const float pitchDeg = (float)attitude.values.pitch * 0.1f;
++    const float yawDeg   = (float)attitude.values.yaw * 0.1f;
++    const float accBodyZG = acc.accADC.z * acc.dev.acc_1G_rec;
++
++    mf_autopilot_step(&s_mf_ap, (uint32_t)currentTimeUs, dtS, armed,
++                      rollDeg, pitchDeg, yawDeg,
++                      accEastCmss, accNorthCmss, accUpCmss,
++                      accBodyZG, &s_mf_out);
++
++    /* Apply anti-windup I-term reset during ground IDLE/SPOOL and liftoff handoff */
++    if (s_mf_companion_active && armed) {
++        if (s_mf_out.reset_inner_i) {
++            pidResetIterm();
++        }
++        if (s_mf_out.request_disarm) {
++            s_mf_companion_active = false;
++            disarm(DISARM_REASON_LANDING);
++        }
++    }
++}
++
++bool melfieldBridgeHasValidEstimate(void)
++{
++    return s_mf_initialized && (s_mf_ap.ekf.valid_xy || s_mf_ap.ekf.valid_z);
++}
++
++void melfieldBridgeFillEstimate(positionEstimate3d_t *est)
++{
++    if (!s_mf_initialized || est == NULL) {
++        return;
++    }
++    if (s_mf_ap.ekf.valid_xy) {
++        est->position.v[ENU_E] = mf_ekf_pos_e(&s_mf_ap.ekf);
++        est->position.v[ENU_N] = mf_ekf_pos_n(&s_mf_ap.ekf);
++        est->velocity.v[ENU_E] = mf_ekf_vel_e(&s_mf_ap.ekf);
++        est->velocity.v[ENU_N] = mf_ekf_vel_n(&s_mf_ap.ekf);
++        est->trustXY = s_mf_ap.ekf.trust_xy;
++        est->isValidXY = true;
++    }
++    if (s_mf_ap.ekf.valid_z) {
++        est->position.v[ENU_U] = mf_ekf_agl_cm(&s_mf_ap.ekf);
++        est->velocity.v[ENU_U] = mf_ekf_vel_u(&s_mf_ap.ekf);
++        est->trustZ = 0.95f;
++        est->isValidZ = true;
++    }
++}
++
++bool melfieldBridgeIsActive(void)
++{
++    return s_mf_initialized && s_mf_companion_active && ARMING_FLAG(ARMED) &&
++           (s_mf_ap.phase != MF_PHASE_IDLE);
++}
++
++bool melfieldBridgeWantAngleMode(void)
++{
++    return s_mf_out.angle_mode;
++}
++
++float melfieldBridgeGetRollDeg(void)
++{
++    return s_mf_out.roll_cmd_deg;
++}
++
++float melfieldBridgeGetPitchDeg(void)
++{
++    return s_mf_out.pitch_cmd_deg;
++}
++
++float melfieldBridgeGetThrottle(void)
++{
++    return s_mf_out.throttle_u;
++}
++
++bool melfieldBridgeHandleSetTarget(const uint8_t *payload, uint8_t len)
++{
++    if (!s_mf_initialized) {
++        melfieldBridgeInit();
++    }
++    if (payload == NULL || len < sizeof(mf_msp_set_target_t)) {
++        return false;
++    }
++    mf_msp_set_target_t msg;
++    memcpy(&msg, payload, sizeof(msg));
++
++    if (msg.cmd_mode == MF_CMD_NONE) {
++        s_mf_companion_active = false;
++        mf_autopilot_reset(&s_mf_ap);
++        return true;
++    }
++
++    if (msg.cmd_mode == MF_CMD_TAKEOFF && !ARMING_FLAG(ARMED)) {
++        return false;
++    }
++
++    const float rollDeg  = (float)attitude.values.roll * 0.1f;
++    const float pitchDeg = (float)attitude.values.pitch * 0.1f;
++    const float yawDeg   = (float)attitude.values.yaw * 0.1f;
++
++    const bool ok = mf_autopilot_handle_msp_target(&s_mf_ap, &msg, rollDeg, pitchDeg, yawDeg);
++    if (ok) {
++        s_mf_companion_active = (msg.cmd_mode != MF_CMD_IDLE);
++    }
++    return ok;
++}
++
++void melfieldBridgeFillMspPosition(mf_msp_position_t *out)
++{
++    if (!s_mf_initialized) {
++        melfieldBridgeInit();
++    }
++    mf_autopilot_fill_msp_position(&s_mf_ap, ARMING_FLAG(ARMED), out);
++    /* Recompute hover_thr_pwm using actual rxConfig()->mincheck */
++    const float minPwm = getMinCheckPwm();
++    out->hover_thr_pwm = (uint16_t)lrintf(minPwm + ((float)PWM_RANGE_MAX - minPwm) *
++                                          constrainf(s_mf_ap.hover_u_adapt, 0.0f, 1.0f));
++}
++
++void melfieldBridgeFillMspDiag(mf_msp_diag_t *out)
++{
++    if (!s_mf_initialized) {
++        melfieldBridgeInit();
++    }
++    mf_autopilot_fill_msp_diag(&s_mf_ap, out);
++}
+diff --git a/src/main/flight/melfield/melfield_bf_bridge.h b/src/main/flight/melfield/melfield_bf_bridge.h
+new file mode 100644
+index 0000000..af4bfce
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_bf_bridge.h
+@@ -0,0 +1,44 @@
++/*
++ * Melfield Autopilot v2 — Betaflight 2026.6.2 Integration Bridge
++ *
++ * Runs the portable, 6-DOF SIL-verified C11 Melfield autopilot core natively on
++ * DAKEFPVF722 (STM32F722) at 100 Hz control / 500 Hz gyro integration / event-driven
++ * UART4 optical flow & LiDAR updates.
++ */
++#pragma once
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include "common/time.h"
++#include "flight/position_estimator.h"
++#include "flight/melfield/melfield_protocol.h"
++
++void melfieldBridgeInit(void);
++
++/* Call at 500 Hz inside imuUpdateAttitude() to integrate body gyro between flow packets */
++void melfieldBridgeOnGyroSample(float rollDps, float pitchDps, float dtS);
++
++/* Event-driven sensor hooks called directly on UART4 MSPv2 packet arrival */
++void melfieldBridgeOnRangefinder(uint32_t nowUs, int32_t distanceMm);
++void melfieldBridgeOnOpticalFlow(uint32_t nowUs, int32_t motionX, int32_t motionY, uint8_t quality255);
++
++/* 100 Hz estimator + controller step called inside positionEstimatorUpdate() */
++void melfieldBridgeUpdate100Hz(timeUs_t currentTimeUs,
++                               float accEastCmss, float accNorthCmss, float accUpCmss);
++
++/* Sync 3-state EKF into Betaflight's unified positionEstimate3d_t */
++bool melfieldBridgeHasValidEstimate(void);
++void melfieldBridgeFillEstimate(positionEstimate3d_t *est);
++
++/* Active autopilot takeover hooks for pos_hold_multirotor.c, pid.c, autopilot_multirotor.c, mixer.c */
++bool  melfieldBridgeIsActive(void);
++bool  melfieldBridgeWantAngleMode(void);
++float melfieldBridgeGetRollDeg(void);
++float melfieldBridgeGetPitchDeg(void);
++float melfieldBridgeGetThrottle(void);
++
++/* MSP 197 / 198 / 199 handlers */
++bool melfieldBridgeHandleSetTarget(const uint8_t *payload, uint8_t len);
++void melfieldBridgeFillMspPosition(mf_msp_position_t *out);
++void melfieldBridgeFillMspDiag(mf_msp_diag_t *out);
+diff --git a/src/main/flight/melfield/melfield_ctrl.c b/src/main/flight/melfield/melfield_ctrl.c
+new file mode 100644
+index 0000000..eaa3782
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_ctrl.c
+@@ -0,0 +1,685 @@
++/**
++ * @file melfield_ctrl.c
++ * @brief Implementation of Cascaded Autopilot Controller & Takeoff/Hover/Move/Land State Machine.
++ */
++#include "melfield_ctrl.h"
++
++#include <math.h>
++#include <string.h>
++
++#ifndef M_PI
++#define M_PI 3.14159265358979323846
++#endif
++
++#define GRAVITY_CMSS 980.665f
++#define DEG2RAD(d)   ((d) * (float)(M_PI / 180.0))
++#define RAD2DEG(r)   ((r) * (float)(180.0 / M_PI))
++
++static float clampf(float v, float lo, float hi) {
++    if (v < lo) return lo;
++    if (v > hi) return hi;
++    return v;
++}
++
++void mf_ctrl_default_config(mf_ctrl_config_t *cfg, bool is_mtf01) {
++    memset(cfg, 0, sizeof(*cfg));
++
++    /* Horizontal cascaded gains (optimal zeta ~ 0.74: crisp moves, fast blackout recovery,
++     * and generous phase margin even with +/-18% flow scale error and stock 5" inner PIDs!) */
++    cfg->kp_pos             = 1.45f;
++    cfg->max_pos_corr_vel   = 75.0f;
++    cfg->kp_vel             = 3.20f;
++    cfg->ki_vel             = 1.15f;
++    cfg->max_vel_i_cmss     = 200.0f;
++    cfg->k_drag_ff          = 0.12f;
++    cfg->max_tilt_deg       = 12.0f;
++    cfg->land_low_tilt_deg  = 4.0f;
++
++    /* Crisp S-curve trajectory limits */
++    cfg->move_vmax_cms      = 45.0f;
++    cfg->move_amax_cmss     = 90.0f;
++    cfg->move_jmax_cmsss    = 380.0f;
++
++    /* Vertical altitude gains (fast hover-throttle error rejection + tight tracking) */
++    cfg->kp_z               = 2.4f;
++    cfg->max_vz_corr        = 65.0f;
++    cfg->kp_vz              = 4.8f;
++    cfg->ki_vz              = 3.2f;
++    cfg->max_vz_i_cmss      = 360.0f;
++    cfg->climb_vmax_cms     = 50.0f;
++    cfg->climb_amax_cmss    = 130.0f;
++    cfg->land_fast_cms      = 24.0f;
++    cfg->land_slow_cms      = 12.0f;
++
++    /* Propulsion & takeoff/landing parameters (calibrated to 2026-12-14 logs) */
++    cfg->hover_u_init       = 0.405f;
++    cfg->thrust_exp         = 1.55f;
++    cfg->spool_time_s       = 0.50f;
++    cfg->spool_frac         = 0.80f;
++    cfg->liftoff_boost_frac = 1.14f;
++    cfg->liftoff_agl_cm     = 8.0f;
++    cfg->liftoff_timeout_s  = 1.50f;
++    cfg->min_alt_cm         = 35.0f;
++    cfg->max_alt_cm         = is_mtf01 ? 250.0f : 95.0f;
++    cfg->hover_adapt_rate   = 0.15f;
++
++    /* Safety limits */
++    cfg->max_preflight_tilt_deg = 8.0f;
++    cfg->touch_acc_z_g          = 1.38f;
++    cfg->emerg_descent_rate_cms = 30.0f;
++}
++
++void mf_autopilot_init(mf_autopilot_t *ap, const mf_ctrl_config_t *ctrl_cfg, const mf_ekf_config_t *ekf_cfg) {
++    memset(ap, 0, sizeof(*ap));
++    if (ctrl_cfg) {
++        ap->cfg = *ctrl_cfg;
++    } else {
++        mf_ctrl_default_config(&ap->cfg, false);
++    }
++    mf_ekf_init(&ap->ekf, ekf_cfg);
++    ap->hover_u_adapt = ap->cfg.hover_u_init;
++    mf_autopilot_reset(ap);
++}
++
++void mf_autopilot_reset(mf_autopilot_t *ap) {
++    ap->phase = MF_PHASE_IDLE;
++    ap->phase_time_s = 0.0f;
++    ap->vel_i_e = 0.0f;
++    ap->vel_i_n = 0.0f;
++    ap->vz_i = 0.0f;
++    ap->target_e_cm = 0.0f;
++    ap->target_n_cm = 0.0f;
++    ap->target_alt_cm = 60.0f;
++    ap->touchdown_hold_s = 0.0f;
++    ap->settle_hold_s = 0.0f;
++    ap->is_settled = false;
++    ap->xy_locked = false;
++    ap->last_pos_err_cm = 0.0f;
++    ap->last_roll_cmd = 0.0f;
++    ap->last_pitch_cmd = 0.0f;
++    ap->last_cmd_seq = 0U;
++    mf_traj_init(&ap->traj, 0.0f, 0.0f, 0.0f);
++}
++
++static void enter_phase(mf_autopilot_t *ap, mf_phase_e next) {
++    ap->phase = next;
++    ap->phase_time_s = 0.0f;
++    if (next != MF_PHASE_LAND && next != MF_PHASE_EMERG_LAND) {
++        ap->touchdown_hold_s = 0.0f;
++    }
++    if (next != MF_PHASE_HOVER) {
++        ap->settle_hold_s = 0.0f;
++        ap->is_settled = false;
++    }
++}
++
++uint8_t mf_autopilot_check_preflight(mf_autopilot_t *ap, float roll_deg, float pitch_deg) {
++    uint8_t mask = 0U;
++    if (!ap->ekf.rf_healthy) {
++        mask |= MF_PREFLIGHT_NO_RF;
++    } else if (ap->ekf.rf_raw_cm < 5.0f || ap->ekf.rf_raw_cm > 60.0f) {
++        mask |= MF_PREFLIGHT_RF_OUT_RANGE;
++    }
++    if (!ap->ekf.flow_healthy) {
++        mask |= MF_PREFLIGHT_NO_FLOW;
++    }
++    if (fabsf(roll_deg) > ap->cfg.max_preflight_tilt_deg ||
++        fabsf(pitch_deg) > ap->cfg.max_preflight_tilt_deg) {
++        mask |= MF_PREFLIGHT_BAD_TILT;
++    }
++    if (ap->hover_u_adapt < 0.15f || ap->hover_u_adapt > 0.72f) {
++        mask |= MF_PREFLIGHT_BAD_HOVER;
++    }
++    ap->preflight_mask = mask;
++    return mask;
++}
++
++bool mf_autopilot_cmd_takeoff(mf_autopilot_t *ap, float alt_cm, float roll_deg, float pitch_deg, float yaw_deg) {
++    const float tgt_z = clampf(alt_cm, ap->cfg.min_alt_cm, ap->cfg.max_alt_cm);
++
++    if (ap->phase == MF_PHASE_HOVER || ap->phase == MF_PHASE_MOVE) {
++        /* Already airborne: smooth altitude change */
++        ap->target_alt_cm = tgt_z;
++        mf_traj_set_z_target(&ap->traj, tgt_z, ap->cfg.climb_vmax_cms, ap->cfg.climb_amax_cmss, 400.0f);
++        enter_phase(ap, MF_PHASE_CLIMB);
++        return true;
++    }
++
++    if (ap->phase != MF_PHASE_IDLE) {
++        return false;
++    }
++    if (mf_autopilot_check_preflight(ap, roll_deg, pitch_deg) != 0U) {
++        return false;
++    }
++
++    ap->target_alt_cm = tgt_z;
++    ap->target_e_cm = 0.0f;
++    ap->target_n_cm = 0.0f;
++    ap->origin_yaw_deg = yaw_deg;
++    ap->vel_i_e = 0.0f;
++    ap->vel_i_n = 0.0f;
++    ap->vz_i = 0.0f;
++    ap->xy_locked = false;
++    mf_ekf_reset_xy(&ap->ekf);
++    mf_traj_init(&ap->traj, 0.0f, 0.0f, 0.0f);
++    enter_phase(ap, MF_PHASE_SPOOL);
++    return true;
++}
++
++bool mf_autopilot_cmd_hover_here(mf_autopilot_t *ap) {
++    if (ap->phase == MF_PHASE_IDLE || ap->phase == MF_PHASE_SPOOL || ap->phase == MF_PHASE_TOUCHDOWN) {
++        return false;
++    }
++    ap->target_e_cm = mf_ekf_pos_e(&ap->ekf);
++    ap->target_n_cm = mf_ekf_pos_n(&ap->ekf);
++    ap->target_alt_cm = clampf(mf_ekf_agl_cm(&ap->ekf), ap->cfg.min_alt_cm, ap->cfg.max_alt_cm);
++    mf_traj_snap_xy(&ap->traj, ap->target_e_cm, ap->target_n_cm);
++    mf_traj_snap_z(&ap->traj, ap->target_alt_cm);
++    enter_phase(ap, MF_PHASE_HOVER);
++    return true;
++}
++
++bool mf_autopilot_cmd_move_enu(mf_autopilot_t *ap, float target_e_cm, float target_n_cm,
++                               float target_alt_cm, float max_vel_cms) {
++    const bool climb_near_done = (ap->phase == MF_PHASE_CLIMB) && mf_traj_z_done(&ap->traj, 6.0f);
++    if (ap->phase != MF_PHASE_HOVER && ap->phase != MF_PHASE_MOVE && !climb_near_done) {
++        return false;
++    }
++    if (!ap->ekf.valid_xy) {
++        return false;
++    }
++    const float vmax = (max_vel_cms >= 5.0f && max_vel_cms <= 150.0f) ? max_vel_cms : ap->cfg.move_vmax_cms;
++    const float tgt_z = clampf(target_alt_cm, ap->cfg.min_alt_cm, ap->cfg.max_alt_cm);
++
++    ap->target_e_cm = target_e_cm;
++    ap->target_n_cm = target_n_cm;
++    ap->target_alt_cm = tgt_z;
++
++    mf_traj_set_xy_target(&ap->traj, target_e_cm, target_n_cm, vmax,
++                          ap->cfg.move_amax_cmss, ap->cfg.move_jmax_cmsss);
++    mf_traj_set_z_target(&ap->traj, tgt_z, ap->cfg.climb_vmax_cms, ap->cfg.climb_amax_cmss, 400.0f);
++    enter_phase(ap, MF_PHASE_MOVE);
++    return true;
++}
++
++bool mf_autopilot_cmd_move_body_rel(mf_autopilot_t *ap, float d_fwd_cm, float d_right_cm,
++                                    float d_alt_cm, float max_vel_cms) {
++    /* Relative to takeoff heading (origin_yaw_deg) and current target position */
++    const float yw = DEG2RAD(ap->origin_yaw_deg);
++    const float de = d_fwd_cm * sinf(yw) + d_right_cm * cosf(yw);
++    const float dn = d_fwd_cm * cosf(yw) - d_right_cm * sinf(yw);
++    return mf_autopilot_cmd_move_enu(ap, ap->target_e_cm + de, ap->target_n_cm + dn,
++                                     ap->target_alt_cm + d_alt_cm, max_vel_cms);
++}
++
++bool mf_autopilot_cmd_land(mf_autopilot_t *ap) {
++    if (ap->phase == MF_PHASE_IDLE || ap->phase == MF_PHASE_TOUCHDOWN) {
++        return false;
++    }
++    if (ap->phase == MF_PHASE_SPOOL) {
++        enter_phase(ap, MF_PHASE_IDLE);
++        return true;
++    }
++    /* Hold current XY tightly during the entire descent! */
++    ap->target_e_cm = mf_ekf_pos_e(&ap->ekf);
++    ap->target_n_cm = mf_ekf_pos_n(&ap->ekf);
++    mf_traj_snap_xy(&ap->traj, ap->target_e_cm, ap->target_n_cm);
++    mf_traj_snap_z(&ap->traj, mf_ekf_agl_cm(&ap->ekf));
++    enter_phase(ap, MF_PHASE_LAND);
++    return true;
++}
++
++void mf_autopilot_cmd_emerg_land(mf_autopilot_t *ap) {
++    if (ap->phase == MF_PHASE_IDLE || ap->phase == MF_PHASE_SPOOL) {
++        enter_phase(ap, MF_PHASE_IDLE);
++        return;
++    }
++    enter_phase(ap, MF_PHASE_EMERG_LAND);
++}
++
++bool mf_autopilot_handle_msp_target(mf_autopilot_t *ap, const mf_msp_set_target_t *msg,
++                                    float roll_deg, float pitch_deg, float yaw_deg) {
++    if (!msg) return false;
++    if (msg->cmd_mode == MF_CMD_EMERG_LAND) {
++        mf_autopilot_cmd_emerg_land(ap);
++        return true;
++    }
++    if (msg->seq == ap->last_cmd_seq && msg->cmd_mode != MF_CMD_NONE) {
++        return true; /* Deduplicated repeat */
++    }
++    ap->last_cmd_seq = msg->seq;
++
++    switch ((mf_cmd_mode_e)msg->cmd_mode) {
++    case MF_CMD_IDLE:
++        mf_autopilot_reset(ap);
++        return true;
++    case MF_CMD_TAKEOFF:
++        return mf_autopilot_cmd_takeoff(ap, (float)msg->target_alt_cm, roll_deg, pitch_deg, yaw_deg);
++    case MF_CMD_HOVER_HOLD:
++        return mf_autopilot_cmd_hover_here(ap);
++    case MF_CMD_MOVE_TO:
++        return mf_autopilot_cmd_move_enu(ap, (float)msg->target_e_cm, (float)msg->target_n_cm,
++                                         (float)msg->target_alt_cm, (float)msg->max_vel_cms);
++    case MF_CMD_LAND:
++        return mf_autopilot_cmd_land(ap);
++    default:
++        return false;
++    }
++}
++
++/* Cascaded horizontal P-pos -> PI-vel + Accel-FF -> Roll/Pitch tilt (deg) */
++static void compute_horizontal_control(mf_autopilot_t *ap, float dt, float yaw_deg,
++                                       float max_tilt_deg, float *roll_out, float *pitch_out) {
++    if (!ap->ekf.valid_xy) {
++        /* Graceful fallback: level craft if optical flow timed out */
++        *roll_out = 0.0f;
++        *pitch_out = 0.0f;
++        return;
++    }
++
++    const float pe = mf_ekf_pos_e(&ap->ekf);
++    const float pn = mf_ekf_pos_n(&ap->ekf);
++    const float ve = mf_ekf_vel_e(&ap->ekf);
++    const float vn = mf_ekf_vel_n(&ap->ekf);
++
++    const float err_e = ap->traj.ref_e - pe;
++    const float err_n = ap->traj.ref_n - pn;
++    ap->last_pos_err_cm = sqrtf((ap->target_e_cm - pe) * (ap->target_e_cm - pe) +
++                                (ap->target_n_cm - pn) * (ap->target_n_cm - pn));
++
++    /* Outer P position loop with circular velocity-correction clamp */
++    float vc_e = err_e * ap->cfg.kp_pos;
++    float vc_n = err_n * ap->cfg.kp_pos;
++    const float vc_mag = sqrtf(vc_e * vc_e + vc_n * vc_n);
++    if (vc_mag > ap->cfg.max_pos_corr_vel && vc_mag > 1e-3f) {
++        const float sc = ap->cfg.max_pos_corr_vel / vc_mag;
++        vc_e *= sc;
++        vc_n *= sc;
++    }
++
++    const float vcmd_e = ap->traj.vref_e + vc_e;
++    const float vcmd_n = ap->traj.vref_n + vc_n;
++    const float verr_e = vcmd_e - ve;
++    const float verr_n = vcmd_n - vn;
++
++    /* Desired ENU acceleration: trajectory FF + velocity P + velocity I + linear drag FF */
++    const float ae_unsat = ap->traj.aref_e + verr_e * ap->cfg.kp_vel + ap->vel_i_e + vcmd_e * ap->cfg.k_drag_ff;
++    const float an_unsat = ap->traj.aref_n + verr_n * ap->cfg.kp_vel + ap->vel_i_n + vcmd_n * ap->cfg.k_drag_ff;
++
++    /* Rotate ENU acceleration -> Body (Fwd, Right) frame with CW yaw from North */
++    const float yw = DEG2RAD(yaw_deg);
++    const float cy = cosf(yw);
++    const float sy = sinf(yw);
++    const float a_fwd   =  an_unsat * cy + ae_unsat * sy;
++    const float a_right =  ae_unsat * cy - an_unsat * sy;
++
++    /* Exact physics tilt mapping: a_horiz = g * tan(angle) */
++    float pitch_deg = RAD2DEG(atan2f(a_fwd, GRAVITY_CMSS));
++    float roll_deg  = RAD2DEG(atan2f(a_right, GRAVITY_CMSS));
++
++    const float tilt_mag = sqrtf(roll_deg * roll_deg + pitch_deg * pitch_deg);
++    const bool saturated = (tilt_mag > max_tilt_deg);
++    if (saturated && tilt_mag > 1e-3f) {
++        const float sc = max_tilt_deg / tilt_mag;
++        roll_deg *= sc;
++        pitch_deg *= sc;
++    }
++
++    /* Conditional anti-windup on velocity integrator:
++     * soften I-accumulation during rapid S-curve acceleration/braking so move transients
++     * NEVER wind up the wind-trim integrator and cause arrival overshoot! */
++    const float a_ref_mag = sqrtf(ap->traj.aref_e * ap->traj.aref_e + ap->traj.aref_n * ap->traj.aref_n);
++    const float ki_eff = (a_ref_mag > 25.0f) ? (ap->cfg.ki_vel * 0.15f) : ap->cfg.ki_vel;
++
++    if (!saturated || (verr_e * ap->vel_i_e < 0.0f)) {
++        ap->vel_i_e = clampf(ap->vel_i_e + verr_e * ki_eff * dt,
++                             -ap->cfg.max_vel_i_cmss, ap->cfg.max_vel_i_cmss);
++    }
++    if (!saturated || (verr_n * ap->vel_i_n < 0.0f)) {
++        ap->vel_i_n = clampf(ap->vel_i_n + verr_n * ki_eff * dt,
++                             -ap->cfg.max_vel_i_cmss, ap->cfg.max_vel_i_cmss);
++    }
++
++    *roll_out = roll_deg;
++    *pitch_out = pitch_deg;
++}
++
++/* Cascaded vertical altitude controller with nonlinear thrust curve & tilt compensation */
++static float compute_vertical_control(mf_autopilot_t *ap, float dt,
++                                      float z_ref, float vz_ref, float az_ref,
++                                      float roll_deg, float pitch_deg, bool allow_hover_adapt) {
++    const float z_hat = mf_ekf_agl_cm(&ap->ekf);
++    const float vz_hat = mf_ekf_vel_u(&ap->ekf);
++
++    const float vz_corr = clampf((z_ref - z_hat) * ap->cfg.kp_z, -ap->cfg.max_vz_corr, ap->cfg.max_vz_corr);
++    const float vz_cmd = vz_ref + vz_corr;
++    const float vz_err = vz_cmd - vz_hat;
++
++    const float az_des = az_ref + vz_err * ap->cfg.kp_vz + ap->vz_i;
++
++    /* Map desired vertical acceleration to thrust ratio T / (m*g), with tilt boost */
++    const float cos_tilt = fmaxf(0.70f, cosf(DEG2RAD(roll_deg)) * cosf(DEG2RAD(pitch_deg)));
++    const float t_ratio = clampf((1.0f + az_des / GRAVITY_CMSS) / cos_tilt, 0.20f, 2.20f);
++
++    /* Invert thrust curve T ~ u^gamma -> u = u_hover * T_ratio^(1/gamma) */
++    const float inv_exp = 1.0f / ((ap->cfg.thrust_exp > 0.5f) ? ap->cfg.thrust_exp : 1.55f);
++    const float u_unsat = ap->hover_u_adapt * powf(t_ratio, inv_exp);
++    const float u_out = clampf(u_unsat, 0.08f, 0.85f);
++
++    /* Conditional anti-windup */
++    const bool sat = (u_out != u_unsat);
++    if (!sat || (vz_err * ap->vz_i < 0.0f)) {
++        ap->vz_i = clampf(ap->vz_i + vz_err * ap->cfg.ki_vz * dt,
++                          -ap->cfg.max_vz_i_cmss, ap->cfg.max_vz_i_cmss);
++    }
++
++    /* Slowly absorb steady vertical I-term into hover_u_adapt when calmly hovering */
++    if (allow_hover_adapt && fabsf(vz_hat) < 12.0f && fabsf(z_ref - z_hat) < 10.0f) {
++        const float du = (ap->vz_i / GRAVITY_CMSS) * inv_exp * ap->hover_u_adapt;
++        const float step = clampf(du * ap->cfg.hover_adapt_rate * dt, -0.002f, 0.002f);
++        ap->hover_u_adapt = clampf(ap->hover_u_adapt + step, 0.20f, 0.70f);
++        /* Bleed matching amount out of vz_i to prevent double-counting */
++        const float dvz_i = (step / fmaxf(ap->hover_u_adapt, 0.1f)) * ap->cfg.thrust_exp * GRAVITY_CMSS;
++        ap->vz_i -= dvz_i;
++    }
++
++    return u_out;
++}
++
++void mf_autopilot_step(mf_autopilot_t *ap, uint32_t now_us, float dt_s,
++                       bool armed, float roll_deg, float pitch_deg, float yaw_deg,
++                       float acc_e_cmss, float acc_n_cmss, float acc_u_cmss,
++                       float acc_body_z_g,
++                       mf_ctrl_output_t *out) {
++    memset(out, 0, sizeof(*out));
++    if (dt_s <= 0.0f || dt_s > 0.1f) dt_s = 0.01f;
++
++    if (!armed) {
++        if (ap->phase != MF_PHASE_IDLE) {
++            mf_autopilot_reset(ap);
++        }
++        mf_ekf_predict(&ap->ekf, now_us, dt_s, acc_e_cmss, acc_n_cmss, acc_u_cmss, true);
++        mf_autopilot_check_preflight(ap, roll_deg, pitch_deg);
++        return;
++    }
++
++    const bool on_ground_phase = (ap->phase == MF_PHASE_IDLE ||
++                                  ap->phase == MF_PHASE_SPOOL ||
++                                  ap->phase == MF_PHASE_TOUCHDOWN);
++    mf_ekf_predict(&ap->ekf, now_us, dt_s, acc_e_cmss, acc_n_cmss, acc_u_cmss, on_ground_phase);
++    ap->phase_time_s += dt_s;
++
++    const float agl_cm = mf_ekf_agl_cm(&ap->ekf);
++    const float vz_hat = mf_ekf_vel_u(&ap->ekf);
++
++    switch (ap->phase) {
++    case MF_PHASE_IDLE:
++        mf_autopilot_check_preflight(ap, roll_deg, pitch_deg);
++        out->throttle_u = 0.0f;
++        out->angle_mode = false; /* ACRO on ground: ZERO I-term windup on tilted legs! */
++        out->reset_inner_i = true;
++        break;
++
++    case MF_PHASE_SPOOL: {
++        /* Anti-windup ground spool: ACRO mode with rate_i zeroed so -2.2 deg leg slope
++         * CANNOT push rear motors to 950 or tip the quad forward before liftoff! */
++        const float frac = clampf(ap->phase_time_s / fmaxf(ap->cfg.spool_time_s, 0.1f), 0.0f, 1.0f);
++        const float u_end = ap->hover_u_adapt * ap->cfg.spool_frac;
++        out->throttle_u = 0.05f + (u_end - 0.05f) * frac;
++        out->angle_mode = false;
++        out->reset_inner_i = true;
++        if (ap->phase_time_s >= ap->cfg.spool_time_s) {
++            /* Clean liftoff transition: zero XY EKF origin right before leaving legs */
++            mf_ekf_reset_xy(&ap->ekf);
++            enter_phase(ap, MF_PHASE_LIFTOFF);
++        }
++        break;
++    }
++
++    case MF_PHASE_LIFTOFF: {
++        /* Decisive, level liftoff punch out of ground effect (all 4 legs leave floor together!).
++         * First tick pulses reset_inner_i so inner rate PID starts completely clean. */
++        out->reset_inner_i = (ap->phase_time_s <= 0.025f);
++        out->angle_mode = true;
++        out->roll_cmd_deg = 0.0f;
++        out->pitch_cmd_deg = 0.0f;
++
++        /* Smoothly ramp throttle from spool_frac -> liftoff_boost_frac over 0.22 s */
++        const float ramp = clampf(ap->phase_time_s / 0.22f, 0.0f, 1.0f);
++        const float u_start = ap->hover_u_adapt * ap->cfg.spool_frac;
++        const float u_boost = clampf(ap->hover_u_adapt * ap->cfg.liftoff_boost_frac, 0.25f, 0.80f);
++        out->throttle_u = u_start + (u_boost - u_start) * ramp;
++
++        /* Safety: if roll/pitch tips > 16 deg while still on floor -> immediate abort! */
++        if (agl_cm < ap->cfg.liftoff_agl_cm && (fabsf(roll_deg) > 16.0f || fabsf(pitch_deg) > 16.0f)) {
++            enter_phase(ap, MF_PHASE_TOUCHDOWN);
++            out->throttle_u = 0.0f;
++            out->angle_mode = false;
++            out->request_disarm = true;
++            break;
++        }
++
++        if (agl_cm >= ap->cfg.liftoff_agl_cm) {
++            /* Cleanly airborne! Lock XY hold to liftoff origin (0,0) and begin smooth S-curve climb */
++            ap->xy_locked = true;
++            ap->target_e_cm = 0.0f;
++            ap->target_n_cm = 0.0f;
++            mf_traj_init(&ap->traj, 0.0f, 0.0f, agl_cm);
++            ap->traj.vert_z.vel = clampf(vz_hat, 0.0f, ap->cfg.climb_vmax_cms);
++            mf_traj_set_z_target(&ap->traj, ap->target_alt_cm,
++                                 ap->cfg.climb_vmax_cms, ap->cfg.climb_amax_cmss, 400.0f);
++            enter_phase(ap, MF_PHASE_CLIMB);
++        } else if (ap->phase_time_s > ap->cfg.liftoff_timeout_s) {
++            /* Failed to lift off (e.g. battery low or wrong hover_u) -> abort safely */
++            enter_phase(ap, MF_PHASE_TOUCHDOWN);
++            out->throttle_u = 0.0f;
++            out->angle_mode = false;
++            out->request_disarm = true;
++        }
++        break;
++    }
++
++    case MF_PHASE_CLIMB:
++        mf_traj_step(&ap->traj, dt_s);
++        out->angle_mode = true;
++        compute_horizontal_control(ap, dt_s, yaw_deg, ap->cfg.max_tilt_deg,
++                                   &out->roll_cmd_deg, &out->pitch_cmd_deg);
++        out->throttle_u = compute_vertical_control(ap, dt_s,
++                                                   ap->traj.ref_z, ap->traj.vref_z, ap->traj.aref_z,
++                                                   roll_deg, pitch_deg, mf_traj_z_done(&ap->traj, 8.0f));
++        if (mf_traj_z_done(&ap->traj, 3.0f) && fabsf(ap->target_alt_cm - agl_cm) <= 6.0f && fabsf(vz_hat) < 18.0f) {
++            enter_phase(ap, MF_PHASE_HOVER);
++        } else if (ap->phase_time_s > 6.5f) {
++            enter_phase(ap, MF_PHASE_HOVER);
++        }
++        break;
++
++    case MF_PHASE_HOVER:
++        mf_traj_step(&ap->traj, dt_s);
++        out->angle_mode = true;
++        compute_horizontal_control(ap, dt_s, yaw_deg, ap->cfg.max_tilt_deg,
++                                   &out->roll_cmd_deg, &out->pitch_cmd_deg);
++        out->throttle_u = compute_vertical_control(ap, dt_s,
++                                                   ap->traj.ref_z, ap->traj.vref_z, ap->traj.aref_z,
++                                                   roll_deg, pitch_deg, true);
++        /* Check precision settle condition for laser-shot readiness (with Schmitt hysteresis
++         * so 10 ms IMU vibration spikes never flicker MF_FLAG_SETTLED mid-pulse!) */
++        {
++            const float spd = sqrtf(mf_ekf_vel_e(&ap->ekf) * mf_ekf_vel_e(&ap->ekf) +
++                                    mf_ekf_vel_n(&ap->ekf) * mf_ekf_vel_n(&ap->ekf));
++            const float alt_err = fabsf(ap->target_alt_cm - agl_cm);
++            const float max_rp  = fmaxf(fabsf(roll_deg), fabsf(pitch_deg));
++            const bool sensors_ok = ap->ekf.valid_xy && ap->ekf.valid_z;
++
++            if (!ap->is_settled) {
++                const bool enter_ok = sensors_ok &&
++                                      (ap->last_pos_err_cm <= 5.0f) &&
++                                      (alt_err <= 5.0f) &&
++                                      (spd <= 10.0f) &&
++                                      (max_rp <= 6.0f);
++                if (enter_ok) {
++                    ap->settle_hold_s += dt_s;
++                    if (ap->settle_hold_s >= 0.25f) ap->is_settled = true;
++                } else {
++                    ap->settle_hold_s = 0.0f;
++                }
++            } else {
++                const bool hold_ok = sensors_ok &&
++                                     (ap->last_pos_err_cm <= 7.0f) &&
++                                     (alt_err <= 7.0f) &&
++                                     (spd <= 14.0f) &&
++                                     (max_rp <= 8.0f);
++                if (!hold_ok) {
++                    ap->settle_hold_s = 0.0f;
++                    ap->is_settled = false;
++                }
++            }
++        }
++        break;
++
++    case MF_PHASE_MOVE:
++        mf_traj_step(&ap->traj, dt_s);
++        out->angle_mode = true;
++        compute_horizontal_control(ap, dt_s, yaw_deg, ap->cfg.max_tilt_deg,
++                                   &out->roll_cmd_deg, &out->pitch_cmd_deg);
++        out->throttle_u = compute_vertical_control(ap, dt_s,
++                                                   ap->traj.ref_z, ap->traj.vref_z, ap->traj.aref_z,
++                                                   roll_deg, pitch_deg, false);
++        if (mf_traj_xy_done(&ap->traj, 1.5f) && mf_traj_z_done(&ap->traj, 2.0f) &&
++            ap->last_pos_err_cm <= 5.0f) {
++            enter_phase(ap, MF_PHASE_HOVER);
++        } else if (ap->phase_time_s > 15.0f) {
++            mf_autopilot_cmd_hover_here(ap);
++        }
++        break;
++
++    case MF_PHASE_LAND: {
++        /* Two-stage smooth descent with active XY hold all the way down! */
++        const float desc_speed = (agl_cm > 25.0f) ? ap->cfg.land_fast_cms : ap->cfg.land_slow_cms;
++        const float next_z_ref = fmaxf(-5.0f, ap->traj.ref_z - desc_speed * dt_s);
++        ap->traj.ref_z = ap->traj.vert_z.pos = next_z_ref;
++        ap->traj.vref_z = ap->traj.vert_z.vel = -desc_speed;
++        ap->traj.aref_z = ap->traj.vert_z.acc = 0.0f;
++
++        out->angle_mode = true;
++        /* Below 10 cm AGL, cap tilt gently so an early leg contact cannot flip the quad! */
++        const float land_tilt = (agl_cm < 10.0f) ? ap->cfg.land_low_tilt_deg : ap->cfg.max_tilt_deg;
++        if (agl_cm < 6.0f) {
++            /* Final 6 cm: level attitude cleanly for crisp flat touchdown */
++            out->roll_cmd_deg = 0.0f;
++            out->pitch_cmd_deg = 0.0f;
++        } else {
++            compute_horizontal_control(ap, dt_s, yaw_deg, land_tilt,
++                                       &out->roll_cmd_deg, &out->pitch_cmd_deg);
++        }
++
++        out->throttle_u = compute_vertical_control(ap, dt_s,
++                                                   ap->traj.ref_z, ap->traj.vref_z, 0.0f,
++                                                   roll_deg, pitch_deg, false);
++
++        /* Fast multi-criteria touchdown detection -> instant disarm! */
++        const bool low_still = (agl_cm <= 4.5f && fabsf(vz_hat) < 8.0f &&
++                                out->throttle_u < ap->hover_u_adapt * 0.93f);
++        const bool very_low  = (agl_cm <= 2.5f && fabsf(vz_hat) < 10.0f);
++        const bool impact    = (ap->phase_time_s > 0.35f && agl_cm <= 7.0f &&
++                                acc_body_z_g > ap->cfg.touch_acc_z_g);
++
++        if (low_still || very_low) {
++            ap->touchdown_hold_s += dt_s;
++        } else {
++            ap->touchdown_hold_s = 0.0f;
++        }
++
++        if (impact || ap->touchdown_hold_s >= 0.12f || ap->phase_time_s > 15.0f) {
++            enter_phase(ap, MF_PHASE_TOUCHDOWN);
++            out->throttle_u = 0.0f;
++            out->roll_cmd_deg = 0.0f;
++            out->pitch_cmd_deg = 0.0f;
++            out->angle_mode = false;
++            out->request_disarm = true;
++        }
++        break;
++    }
++
++    case MF_PHASE_EMERG_LAND: {
++        out->angle_mode = true;
++        out->roll_cmd_deg = 0.0f;
++        out->pitch_cmd_deg = 0.0f;
++        if (ap->ekf.rf_healthy) {
++            const float desc = ap->cfg.emerg_descent_rate_cms;
++            ap->traj.ref_z = fmaxf(-5.0f, agl_cm - desc * dt_s);
++            out->throttle_u = compute_vertical_control(ap, dt_s,
++                                                       ap->traj.ref_z, -desc, 0.0f,
++                                                       roll_deg, pitch_deg, false);
++        } else {
++            /* Blind open-loop safe descent ramp below hover throttle */
++            const float u_ramp = ap->hover_u_adapt * 0.88f - 0.025f * ap->phase_time_s;
++            out->throttle_u = clampf(u_ramp, 0.14f, 0.70f);
++        }
++        const bool impact = (ap->phase_time_s > 0.40f && acc_body_z_g > ap->cfg.touch_acc_z_g);
++        const bool rf_touch = (ap->ekf.rf_healthy && agl_cm <= 4.0f && fabsf(vz_hat) < 10.0f);
++        if (rf_touch) ap->touchdown_hold_s += dt_s; else ap->touchdown_hold_s = 0.0f;
++        if (impact || ap->touchdown_hold_s >= 0.12f || ap->phase_time_s > 6.0f) {
++            enter_phase(ap, MF_PHASE_TOUCHDOWN);
++            out->throttle_u = 0.0f;
++            out->angle_mode = false;
++            out->request_disarm = true;
++        }
++        break;
++    }
++
++    case MF_PHASE_TOUCHDOWN:
++        out->throttle_u = 0.0f;
++        out->angle_mode = false;
++        out->reset_inner_i = true;
++        out->request_disarm = true;
++        break;
++    }
++
++    ap->last_roll_cmd = out->roll_cmd_deg;
++    ap->last_pitch_cmd = out->pitch_cmd_deg;
++}
++
++static int16_t clamp_i16(float v) {
++    if (v > 32000.0f) return 32000;
++    if (v < -32000.0f) return -32000;
++    return (int16_t)lrintf(v);
++}
++
++void mf_autopilot_fill_msp_position(const mf_autopilot_t *ap, bool armed, mf_msp_position_t *out) {
++    memset(out, 0, sizeof(*out));
++    out->pos_n_cm = clamp_i16(mf_ekf_pos_n(&ap->ekf));
++    out->pos_e_cm = clamp_i16(mf_ekf_pos_e(&ap->ekf));
++    out->vel_n_cms = clamp_i16(mf_ekf_vel_n(&ap->ekf));
++    out->vel_e_cms = clamp_i16(mf_ekf_vel_e(&ap->ekf));
++
++    uint8_t flags = 0U;
++    if (ap->ekf.valid_xy) flags |= MF_FLAG_VALID_XY;
++    if (armed)            flags |= MF_FLAG_ARMED;
++    if (ap->xy_locked)    flags |= MF_FLAG_POS_HOLD_ACTIVE;
++    if (ap->ekf.valid_z)  flags |= MF_FLAG_VALID_Z;
++    if (ap->ekf.on_ground) flags |= MF_FLAG_ON_GROUND;
++    if (ap->is_settled)   flags |= MF_FLAG_SETTLED;
++    if (ap->ekf.flow_healthy) flags |= MF_FLAG_FLOW_HEALTHY;
++    if (ap->ekf.rf_healthy)   flags |= MF_FLAG_RF_HEALTHY;
++    out->flags = flags;
++
++    out->trust_xy_pct = (uint8_t)clampf(ap->ekf.trust_xy * 100.0f, 0.0f, 100.0f);
++    out->agl_cm = clamp_i16(mf_ekf_agl_cm(&ap->ekf));
++    out->vel_u_cms = clamp_i16(mf_ekf_vel_u(&ap->ekf));
++    out->ap_phase = (uint8_t)ap->phase;
++    out->flow_quality = ap->ekf.flow_quality;
++    out->hover_thr_pwm = (uint16_t)lrintf(1050.0f + 950.0f * clampf(ap->hover_u_adapt, 0.0f, 1.0f));
++}
++
++void mf_autopilot_fill_msp_diag(const mf_autopilot_t *ap, mf_msp_diag_t *out) {
++    memset(out, 0, sizeof(*out));
++    out->acc_bias_n_cmss = clamp_i16(ap->ekf.kf_n.x[2]);
++    out->acc_bias_e_cmss = clamp_i16(ap->ekf.kf_e.x[2]);
++    out->acc_bias_u_cmss = clamp_i16(ap->ekf.kf_u.x[2]);
++    out->rf_raw_cm = (ap->ekf.rf_raw_cm >= 0.0f) ? clamp_i16(ap->ekf.rf_raw_cm) : -1;
++    out->flow_dt_ms = (uint16_t)clampf((float)ap->ekf.flow_dt_us * 0.001f, 0.0f, 65000.0f);
++    out->flow_reject_cnt = ap->ekf.flow_reject_cnt;
++    out->pos_err_cm = clamp_i16(ap->last_pos_err_cm);
++    out->preflight_mask = ap->preflight_mask;
++}
+diff --git a/src/main/flight/melfield/melfield_ctrl.h b/src/main/flight/melfield/melfield_ctrl.h
+new file mode 100644
+index 0000000..294edb4
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_ctrl.h
+@@ -0,0 +1,150 @@
++/**
++ * @file melfield_ctrl.h
++ * @brief Production Cascaded Autopilot Controller & Takeoff/Hover/Move/Land State Machine.
++ *
++ * Key design properties:
++ *  - Anti-windup ground SPOOL in ACRO (no ANGLE/POS_HOLD fighting tilted landing legs).
++ *  - Clean LIFTOFF ramp out of ground effect (> 8 cm AGL) with freshly reset inner I-term.
++ *  - Full XY position hold locked immediately upon clearing legs, held through climb, hover,
++ *    precision moves, AND landing descent down to 8 cm AGL.
++ *  - Cascaded P-position -> PI-velocity + trajectory acceleration feedforward -> tilt (deg),
++ *    with exact yaw rotation and circular tilt limiting (no laggy 3 Hz PT3 filter).
++ *  - Nonlinear thrust-curve + tilt-compensated + online-hover-adapting altitude controller.
++ *  - Multi-criteria fast touchdown detection + instant disarm to prevent landing tip-over.
++ */
++#ifndef MELFIELD_CTRL_H
++#define MELFIELD_CTRL_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include "melfield_ekf.h"
++#include "melfield_traj.h"
++#include "melfield_protocol.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct {
++    /* Horizontal cascaded PID + FF gains */
++    float kp_pos;              /* (cm/s) / cm, default 1.7 */
++    float max_pos_corr_vel;    /* cm/s max velocity correction from pos error, default 75 */
++    float kp_vel;              /* (cm/s^2) / (cm/s), default 3.2 */
++    float ki_vel;              /* (cm/s^2) / cm, default 1.1 */
++    float max_vel_i_cmss;      /* Integral clamp (cm/s^2), default 160 (~9.2 deg) */
++    float k_drag_ff;           /* (cm/s^2) / (cm/s) linear drag FF, default 0.12 */
++    float max_tilt_deg;        /* Circular tilt limit (deg), default 14.0 */
++    float land_low_tilt_deg;   /* Reduced tilt limit below 10 cm during land, default 4.0 */
++
++    /* Horizontal trajectory defaults */
++    float move_vmax_cms;       /* Default cruise speed for MOVE (cm/s), default 45 */
++    float move_amax_cmss;      /* Default accel/decel (cm/s^2), default 120 */
++    float move_jmax_cmsss;     /* Default jerk limit (cm/s^3), default 600 */
++
++    /* Vertical altitude controller gains */
++    float kp_z;                /* (cm/s) / cm, default 2.2 */
++    float max_vz_corr;         /* cm/s, default 65 */
++    float kp_vz;               /* (cm/s^2) / (cm/s), default 4.2 */
++    float ki_vz;               /* (cm/s^2) / cm, default 1.8 */
++    float max_vz_i_cmss;       /* cm/s^2, default 260 */
++    float climb_vmax_cms;      /* Default takeoff climb speed (cm/s), default 45 */
++    float climb_amax_cmss;     /* Vertical accel (cm/s^2), default 120 */
++    float land_fast_cms;       /* Descent speed above 25 cm AGL (cm/s), default 24 */
++    float land_slow_cms;       /* Final touchdown speed below 25 cm AGL (cm/s), default 12 */
++
++    /* Propulsion & takeoff/landing parameters */
++    float hover_u_init;        /* Nominal hover collective fraction [0.15..0.75], default 0.405 */
++    float thrust_exp;          /* Thrust exponent u^gamma, default 1.55 */
++    float spool_time_s;        /* Ground spool ramp duration (s), default 0.50 */
++    float spool_frac;          /* Target spool collective = hover_u * spool_frac, default 0.80 */
++    float liftoff_boost_frac;  /* Liftoff collective boost above hover_u, default 1.13 */
++    float liftoff_agl_cm;      /* AGL threshold confirming clean liftoff off legs, default 8.0 */
++    float liftoff_timeout_s;   /* Abort takeoff if not off ground within this time, default 1.5 */
++    float min_alt_cm;          /* Minimum allowed target altitude (cm), default 35 */
++    float max_alt_cm;          /* Ceiling (cm), 95 for Matek 3901-L0X, 250 for MTF-01 */
++    float hover_adapt_rate;    /* Slow hover throttle adaptation rate (1/s), default 0.15 */
++
++    /* Safety thresholds */
++    float max_preflight_tilt_deg; /* Max ground tilt allowed to start takeoff, default 8.0 */
++    float touch_acc_z_g;          /* Impact touchdown threshold (g), default 1.38 */
++    float emerg_descent_rate_cms; /* Emergency descent speed if RF healthy, default 30 */
++} mf_ctrl_config_t;
++
++typedef struct {
++    float throttle_u;          /* Normalized collective [0.0..1.0] */
++    float roll_cmd_deg;        /* Desired roll (+right wing down), deg */
++    float pitch_cmd_deg;       /* Desired pitch (+nose down), deg */
++    float yaw_rate_dps;        /* Desired yaw rate (+CCW), deg/s */
++    bool  angle_mode;          /* True = ANGLE mode active; False = ACRO (idle/spool/touchdown) */
++    bool  reset_inner_i;       /* One-shot pulse to zero inner FC rate PID I-term at liftoff */
++    bool  request_disarm;      /* True once touchdown or abort demands immediate disarm */
++} mf_ctrl_output_t;
++
++typedef struct {
++    mf_ctrl_config_t cfg;
++    mf_ekf_t         ekf;
++    mf_traj_3d_t     traj;
++
++    mf_phase_e       phase;
++    float            phase_time_s;
++    float            hover_u_adapt;
++
++    /* Velocity/altitude integrators */
++    float            vel_i_e;
++    float            vel_i_n;
++    float            vz_i;
++
++    /* Mission targets (ENU cm relative to takeoff origin) */
++    float            target_e_cm;
++    float            target_n_cm;
++    float            target_alt_cm;
++    float            origin_yaw_deg;
++
++    /* Touchdown & settle timers */
++    float            touchdown_hold_s;
++    float            settle_hold_s;
++    bool             is_settled;
++    bool             xy_locked;
++    uint8_t          last_cmd_seq;
++    uint8_t          preflight_mask;
++    float            last_pos_err_cm;
++    float            last_roll_cmd;
++    float            last_pitch_cmd;
++} mf_autopilot_t;
++
++void mf_ctrl_default_config(mf_ctrl_config_t *cfg, bool is_mtf01);
++void mf_autopilot_init(mf_autopilot_t *ap, const mf_ctrl_config_t *ctrl_cfg, const mf_ekf_config_t *ekf_cfg);
++void mf_autopilot_reset(mf_autopilot_t *ap);
++
++/* Evaluate preflight safety checklist (returns 0 if ready to fly, else MF_PREFLIGHT_* bits). */
++uint8_t mf_autopilot_check_preflight(mf_autopilot_t *ap, float roll_deg, float pitch_deg);
++
++/* High-level mission commands */
++bool mf_autopilot_cmd_takeoff(mf_autopilot_t *ap, float alt_cm, float roll_deg, float pitch_deg, float yaw_deg);
++bool mf_autopilot_cmd_hover_here(mf_autopilot_t *ap);
++bool mf_autopilot_cmd_move_enu(mf_autopilot_t *ap, float target_e_cm, float target_n_cm,
++                               float target_alt_cm, float max_vel_cms);
++bool mf_autopilot_cmd_move_body_rel(mf_autopilot_t *ap, float d_fwd_cm, float d_right_cm,
++                                    float d_alt_cm, float max_vel_cms);
++bool mf_autopilot_cmd_land(mf_autopilot_t *ap);
++void mf_autopilot_cmd_emerg_land(mf_autopilot_t *ap);
++bool mf_autopilot_handle_msp_target(mf_autopilot_t *ap, const mf_msp_set_target_t *msg,
++                                    float roll_deg, float pitch_deg, float yaw_deg);
++
++/* Main 100 Hz control update (call after feeding any new gyro/RF/flow events to ap->ekf). */
++void mf_autopilot_step(mf_autopilot_t *ap, uint32_t now_us, float dt_s,
++                       bool armed, float roll_deg, float pitch_deg, float yaw_deg,
++                       float acc_e_cmss, float acc_n_cmss, float acc_u_cmss,
++                       float acc_body_z_g,
++                       mf_ctrl_output_t *out);
++
++/* Populate MSP telemetry structs */
++void mf_autopilot_fill_msp_position(const mf_autopilot_t *ap, bool armed, mf_msp_position_t *out);
++void mf_autopilot_fill_msp_diag(const mf_autopilot_t *ap, mf_msp_diag_t *out);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* MELFIELD_CTRL_H */
+diff --git a/src/main/flight/melfield/melfield_ekf.c b/src/main/flight/melfield/melfield_ekf.c
+new file mode 100644
+index 0000000..d5dff33
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_ekf.c
+@@ -0,0 +1,477 @@
++/**
++ * @file melfield_ekf.c
++ * @brief Implementation of Event-Driven Gyro-Integrated Optical Flow + 3-State ENU EKF.
++ */
++#include "melfield_ekf.h"
++
++#include <math.h>
++#include <string.h>
++
++#ifndef M_PI
++#define M_PI 3.14159265358979323846
++#endif
++
++#define DEG2RAD(d) ((d) * (float)(M_PI / 180.0))
++#define MEAS_TIMEOUT_US 1500000U
++
++static float clampf(float v, float lo, float hi) {
++    if (v < lo) return lo;
++    if (v > hi) return hi;
++    return v;
++}
++
++/* Wrap-safe freshness check: tolerates sensor timestamp slightly ahead of scheduler
++ * currentTimeUs snapshot (common in ISR/DMA UART drivers), without unsigned underflow. */
++static bool ts_is_recent(uint32_t now_us, uint32_t ts_us, uint32_t max_age_us) {
++    if (ts_us == 0U) return false;
++    const int32_t age_us = (int32_t)(now_us - ts_us);
++    return (age_us >= -200000) && (age_us <= (int32_t)max_age_us);
++}
++
++static float median5(const float *buf, uint8_t n) {
++    float tmp[5];
++    if (n == 0) return 0.0f;
++    if (n > 5) n = 5;
++    for (uint8_t i = 0; i < n; ++i) tmp[i] = buf[i];
++    for (uint8_t i = 1; i < n; ++i) {
++        float key = tmp[i];
++        int j = (int)i - 1;
++        while (j >= 0 && tmp[j] > key) {
++            tmp[j + 1] = tmp[j];
++            --j;
++        }
++        tmp[j + 1] = key;
++    }
++    return tmp[n / 2U];
++}
++
++static void kf3_init(mf_kf3_t *kf, float p0, float v0, float b0,
++                     float var_p, float var_v, float var_b,
++                     float q_acc, float q_bias, float max_bias) {
++    memset(kf, 0, sizeof(*kf));
++    kf->x[0] = p0;
++    kf->x[1] = v0;
++    kf->x[2] = b0;
++    kf->P[0][0] = var_p;
++    kf->P[1][1] = var_v;
++    kf->P[2][2] = var_b;
++    kf->q_acc = q_acc;
++    kf->q_bias = q_bias;
++    kf->max_bias = max_bias;
++}
++
++static void kf3_predict(mf_kf3_t *kf, float dt, float acc_meas) {
++    const float dt2 = dt * dt;
++    const float hdt2 = 0.5f * dt2;
++    const float a_corr = acc_meas - kf->x[2];
++
++    /* State propagation */
++    kf->x[0] += kf->x[1] * dt + hdt2 * a_corr;
++    kf->x[1] += dt * a_corr;
++    /* x[2] (bias) is constant in prediction */
++
++    /* F = [[1, dt, -0.5*dt^2], [0, 1, -dt], [0, 0, 1]] */
++    const float F[3][3] = {
++        { 1.0f, dt,   -hdt2 },
++        { 0.0f, 1.0f, -dt   },
++        { 0.0f, 0.0f,  1.0f },
++    };
++
++    /* FP = F * P */
++    float FP[3][3];
++    for (int i = 0; i < 3; ++i) {
++        for (int j = 0; j < 3; ++j) {
++            FP[i][j] = F[i][0] * kf->P[0][j] + F[i][1] * kf->P[1][j] + F[i][2] * kf->P[2][j];
++        }
++    }
++
++    /* P_new = FP * F^T + Q */
++    float Pn[3][3];
++    for (int i = 0; i < 3; ++i) {
++        for (int j = 0; j < 3; ++j) {
++            Pn[i][j] = FP[i][0] * F[j][0] + FP[i][1] * F[j][1] + FP[i][2] * F[j][2];
++        }
++    }
++
++    const float qa = kf->q_acc;
++    const float qb = kf->q_bias;
++    Pn[0][0] += 0.25f * dt2 * dt2 * qa;
++    Pn[0][1] += 0.5f * dt2 * dt * qa;
++    Pn[1][0] += 0.5f * dt2 * dt * qa;
++    Pn[1][1] += dt2 * qa;
++    Pn[2][2] += dt * qb;
++
++    /* Enforce exact symmetry */
++    for (int i = 0; i < 3; ++i) {
++        for (int j = i; j < 3; ++j) {
++            float sym = 0.5f * (Pn[i][j] + Pn[j][i]);
++            kf->P[i][j] = sym;
++            kf->P[j][i] = sym;
++        }
++    }
++}
++
++/* Scalar Joseph-form update for H = e_idx (idx = 0 for position, idx = 1 for velocity).
++ * Returns true if update was accepted (passed Mahalanobis gate). */
++static bool kf3_update_scalar(mf_kf3_t *kf, int idx, float z, float R,
++                              float gate_sigma2, bool update_bias) {
++    const float y = z - kf->x[idx];
++    const float S = kf->P[idx][idx] + R;
++    if (S < 1e-6f) return false;
++
++    if (gate_sigma2 > 0.0f && (y * y) > gate_sigma2 * S) {
++        return false;
++    }
++
++    const float invS = 1.0f / S;
++    float K[3];
++    K[0] = kf->P[0][idx] * invS;
++    K[1] = kf->P[1][idx] * invS;
++    K[2] = update_bias ? (kf->P[2][idx] * invS) : 0.0f;
++
++    kf->x[0] += K[0] * y;
++    kf->x[1] += K[1] * y;
++    kf->x[2] = clampf(kf->x[2] + K[2] * y, -kf->max_bias, kf->max_bias);
++
++    /* Joseph form: P = (I - K H) P (I - K H)^T + K R K^T */
++    float A[3][3] = {
++        { 1.0f, 0.0f, 0.0f },
++        { 0.0f, 1.0f, 0.0f },
++        { 0.0f, 0.0f, 1.0f },
++    };
++    A[0][idx] -= K[0];
++    A[1][idx] -= K[1];
++    A[2][idx] -= K[2];
++
++    float AP[3][3];
++    for (int i = 0; i < 3; ++i) {
++        for (int j = 0; j < 3; ++j) {
++            AP[i][j] = A[i][0] * kf->P[0][j] + A[i][1] * kf->P[1][j] + A[i][2] * kf->P[2][j];
++        }
++    }
++    float Pn[3][3];
++    for (int i = 0; i < 3; ++i) {
++        for (int j = 0; j < 3; ++j) {
++            Pn[i][j] = AP[i][0] * A[j][0] + AP[i][1] * A[j][1] + AP[i][2] * A[j][2]
++                     + K[i] * R * K[j];
++        }
++    }
++    for (int i = 0; i < 3; ++i) {
++        for (int j = i; j < 3; ++j) {
++            float sym = 0.5f * (Pn[i][j] + Pn[j][i]);
++            kf->P[i][j] = sym;
++            kf->P[j][i] = sym;
++        }
++    }
++    return true;
++}
++
++void mf_ekf_default_config(mf_ekf_config_t *cfg, bool is_mtf01) {
++    memset(cfg, 0, sizeof(*cfg));
++    cfg->flow_scale        = is_mtf01 ? 200.0f : 440.0f;
++    cfg->flow_rot_deg      = 0.0f;
++    cfg->flow_flip_x       = false;
++    cfg->flow_min_quality  = 25U;
++    cfg->flow_max_gyro_dps = 180.0f;
++    cfg->flow_min_alt_cm   = 8.0f;
++    cfg->flow_max_alt_cm   = is_mtf01 ? 800.0f : 120.0f;
++
++    cfg->q_acc_xy          = 3000.0f;
++    cfg->q_bias_xy         = 25.0f;
++    cfg->r_flow_base       = is_mtf01 ? 120.0f : 55.0f;
++    cfg->q_acc_z           = 4000.0f;
++    cfg->q_bias_z          = 30.0f;
++    cfg->r_rf_alt          = 4.0f;
++    cfg->max_bias_cmss     = 150.0f;
++    cfg->innov_gate_sigma2 = 16.0f; /* 4-sigma outlier rejection */
++}
++
++void mf_ekf_init(mf_ekf_t *ekf, const mf_ekf_config_t *cfg) {
++    memset(ekf, 0, sizeof(*ekf));
++    if (cfg) {
++        ekf->cfg = *cfg;
++    } else {
++        mf_ekf_default_config(&ekf->cfg, false);
++    }
++    ekf->cos_rot = cosf(DEG2RAD(ekf->cfg.flow_rot_deg));
++    ekf->sin_rot = sinf(DEG2RAD(ekf->cfg.flow_rot_deg));
++    ekf->rf_raw_cm = -1.0f;
++    ekf->on_ground = true;
++    mf_ekf_reset_all(ekf);
++}
++
++void mf_ekf_reset_xy(mf_ekf_t *ekf) {
++    kf3_init(&ekf->kf_e, 0.0f, 0.0f, 0.0f,
++             100.0f, 400.0f, 400.0f,
++             ekf->cfg.q_acc_xy, ekf->cfg.q_bias_xy, ekf->cfg.max_bias_cmss);
++    kf3_init(&ekf->kf_n, 0.0f, 0.0f, 0.0f,
++             100.0f, 400.0f, 400.0f,
++             ekf->cfg.q_acc_xy, ekf->cfg.q_bias_xy, ekf->cfg.max_bias_cmss);
++    ekf->gyro_int_roll_rad = 0.0f;
++    ekf->gyro_int_pitch_rad = 0.0f;
++    ekf->gyro_int_dt_s = 0.0f;
++    ekf->flow_acc_mom_e = 0.0f;
++    ekf->flow_acc_mom_n = 0.0f;
++    ekf->flow_acc_dt_s = 0.0f;
++    ekf->consec_flow_reject = 0U;
++    ekf->last_flow_ve_cms = 0.0f;
++    ekf->last_flow_vn_cms = 0.0f;
++}
++
++void mf_ekf_reset_all(mf_ekf_t *ekf) {
++    mf_ekf_reset_xy(ekf);
++    kf3_init(&ekf->kf_u, 0.0f, 0.0f, 0.0f,
++             25.0f, 100.0f, 400.0f,
++             ekf->cfg.q_acc_z, ekf->cfg.q_bias_z, ekf->cfg.max_bias_cmss);
++    ekf->valid_xy = false;
++    ekf->valid_z = false;
++}
++
++void mf_ekf_accumulate_gyro(mf_ekf_t *ekf, float roll_dps, float pitch_dps, float dt_s) {
++    if (dt_s <= 0.0f || dt_s > 0.1f) return;
++    ekf->gyro_int_roll_rad  += DEG2RAD(roll_dps) * dt_s;
++    ekf->gyro_int_pitch_rad += DEG2RAD(pitch_dps) * dt_s;
++    ekf->gyro_int_dt_s      += dt_s;
++}
++
++void mf_ekf_predict(mf_ekf_t *ekf, uint32_t now_us, float dt_s,
++                    float acc_e_cmss, float acc_n_cmss, float acc_u_cmss,
++                    bool on_ground) {
++    if (dt_s <= 0.0f || dt_s > 0.1f) return;
++    ekf->on_ground = on_ground;
++
++    if (on_ground) {
++        /* Keep XY anchored at (0,0) with zero velocity while on legs so floor
++         * vibration and leg tilt NEVER corrupt position or learn floor tilt as bias! */
++        ekf->kf_e.x[0] = 0.0f;
++        ekf->kf_e.x[1] = 0.0f;
++        ekf->kf_e.x[2] = 0.0f;
++        ekf->kf_n.x[0] = 0.0f;
++        ekf->kf_n.x[1] = 0.0f;
++        ekf->kf_n.x[2] = 0.0f;
++        ekf->flow_acc_mom_e = 0.0f;
++        ekf->flow_acc_mom_n = 0.0f;
++        ekf->flow_acc_dt_s = 0.0f;
++        kf3_predict(&ekf->kf_u, dt_s, 0.0f);
++        if (ekf->kf_u.x[0] < 0.0f) {
++            ekf->kf_u.x[0] = 0.0f;
++            if (ekf->kf_u.x[1] < 0.0f) ekf->kf_u.x[1] = 0.0f;
++        }
++    } else {
++        /* Accumulate time-weighted acceleration moment over current optical flow window:
++         * exact integration by parts gives v(t) - v_avg = (1/dt) * int_0^dt tau * a(tau) dtau,
++         * removing the 50 ms half-window phase lag of 10 Hz integrating PMW3901 packets! */
++        const float t_mid = ekf->flow_acc_dt_s + 0.5f * dt_s;
++        ekf->flow_acc_mom_e += t_mid * (acc_e_cmss - ekf->kf_e.x[2]) * dt_s;
++        ekf->flow_acc_mom_n += t_mid * (acc_n_cmss - ekf->kf_n.x[2]) * dt_s;
++        ekf->flow_acc_dt_s  += dt_s;
++        if (ekf->flow_acc_dt_s > 0.30f) {
++            /* Guard against unbounded growth during flow blackouts */
++            ekf->flow_acc_mom_e = 0.0f;
++            ekf->flow_acc_mom_n = 0.0f;
++            ekf->flow_acc_dt_s = 0.0f;
++        }
++
++        kf3_predict(&ekf->kf_e, dt_s, acc_e_cmss);
++        kf3_predict(&ekf->kf_n, dt_s, acc_n_cmss);
++        kf3_predict(&ekf->kf_u, dt_s, acc_u_cmss);
++        if (ekf->kf_u.x[0] < -5.0f) {
++            ekf->kf_u.x[0] = -5.0f;
++        }
++    }
++
++    /* Update health & validity flags */
++    ekf->rf_healthy   = ts_is_recent(now_us, ekf->last_rf_ts_us, 500000U) &&
++                        (ekf->rf_raw_cm >= ekf->cfg.flow_min_alt_cm) &&
++                        (ekf->rf_raw_cm <= ekf->cfg.flow_max_alt_cm);
++
++    ekf->flow_healthy = ts_is_recent(now_us, ekf->last_good_flow_ts_us, 500000U);
++
++    ekf->valid_z  = ts_is_recent(now_us, ekf->last_z_meas_us, MEAS_TIMEOUT_US);
++    ekf->valid_xy = (ekf->on_ground && ekf->flow_healthy && ekf->rf_healthy) ||
++                    ts_is_recent(now_us, ekf->last_xy_meas_us, MEAS_TIMEOUT_US);
++
++    const float vel_var = 0.5f * (ekf->kf_e.P[1][1] + ekf->kf_n.P[1][1]);
++    ekf->trust_xy = ekf->valid_xy ? (1.0f / (1.0f + vel_var / 400.0f)) : 0.0f;
++}
++
++void mf_ekf_on_rangefinder(mf_ekf_t *ekf, uint32_t now_us, int32_t distance_mm,
++                           float roll_deg, float pitch_deg, bool capture_ground_zero) {
++    if (distance_mm < 0) {
++        ekf->rf_raw_cm = -1.0f;
++        return;
++    }
++
++    const float raw_cm = (float)distance_mm * 0.1f;
++    if (raw_cm < 2.0f || raw_cm > ekf->cfg.flow_max_alt_cm * 1.1f) {
++        ekf->rf_raw_cm = -1.0f;
++        return;
++    }
++
++    /* 5-sample median filter to kill single-frame ToF spikes */
++    ekf->rf_median_buf[ekf->rf_median_idx] = raw_cm;
++    ekf->rf_median_idx = (uint8_t)((ekf->rf_median_idx + 1U) % 5U);
++    if (ekf->rf_median_cnt < 5U) ekf->rf_median_cnt++;
++    const float med_cm = median5(ekf->rf_median_buf, ekf->rf_median_cnt);
++
++    /* Tilt projection to vertical height above floor */
++    const float cos_tilt = cosf(DEG2RAD(roll_deg)) * cosf(DEG2RAD(pitch_deg));
++    if (cos_tilt < 0.70f) {
++        /* Beyond ~45 deg tilt, rangefinder slant beam is unreliable */
++        return;
++    }
++    const float vert_cm = med_cm * cos_tilt;
++    const uint32_t ts = (now_us == 0U) ? 1U : now_us;
++    ekf->rf_raw_cm = vert_cm;
++    ekf->last_rf_ts_us = ts;
++
++    if (!ekf->rf_ground_locked) {
++        ekf->rf_ground_cm = vert_cm;
++        ekf->rf_ground_locked = true;
++    } else if (capture_ground_zero) {
++        /* Smoothly track resting floor offset while idle/disarmed */
++        ekf->rf_ground_cm += 0.15f * (vert_cm - ekf->rf_ground_cm);
++    }
++
++    const float agl_cm = vert_cm - ekf->rf_ground_cm;
++    /* Update vertical 3-state EKF ONCE per rangefinder packet */
++    const bool accepted = kf3_update_scalar(&ekf->kf_u, 0, agl_cm, ekf->cfg.r_rf_alt,
++                                            ekf->cfg.innov_gate_sigma2, !ekf->on_ground);
++    if (!accepted) {
++        /* If large legitimate step (e.g. step over curb), re-fuse with inflated R */
++        kf3_update_scalar(&ekf->kf_u, 0, agl_cm, ekf->cfg.r_rf_alt * 9.0f, 0.0f, false);
++    }
++    ekf->last_z_meas_us = ts;
++}
++
++void mf_ekf_on_opticalflow(mf_ekf_t *ekf, uint32_t now_us,
++                           int32_t motion_x, int32_t motion_y, uint8_t quality_255,
++                           float roll_deg, float pitch_deg, float yaw_deg) {
++    /* Capture exact window-averaged gyro & accel moment over [last_flow_ts_us, now_us] BEFORE resetting */
++    const float g_int_r = ekf->gyro_int_roll_rad;
++    const float g_int_p = ekf->gyro_int_pitch_rad;
++    const float g_int_dt = ekf->gyro_int_dt_s;
++    const float acc_mom_e = ekf->flow_acc_mom_e;
++    const float acc_mom_n = ekf->flow_acc_mom_n;
++    const float acc_dt = ekf->flow_acc_dt_s;
++    ekf->gyro_int_roll_rad = 0.0f;
++    ekf->gyro_int_pitch_rad = 0.0f;
++    ekf->gyro_int_dt_s = 0.0f;
++    ekf->flow_acc_mom_e = 0.0f;
++    ekf->flow_acc_mom_n = 0.0f;
++    ekf->flow_acc_dt_s = 0.0f;
++
++    const uint32_t ts = (now_us == 0U) ? 1U : now_us;
++    const uint32_t prev_ts = ekf->last_flow_ts_us;
++    ekf->last_flow_ts_us = ts;
++    ekf->flow_quality = (uint8_t)((uint32_t)quality_255 * 100U / 255U);
++    if (ekf->flow_quality >= ekf->cfg.flow_min_quality) {
++        ekf->last_good_flow_ts_us = ts;
++    }
++
++    if (prev_ts == 0U) {
++        return; /* Need two packets to establish dt */
++    }
++    const uint32_t dt_us = (uint32_t)(ts - prev_ts);
++    if (dt_us < 3000U || dt_us > 250000U) {
++        return; /* Invalid or stale interval */
++    }
++    ekf->flow_dt_us = dt_us;
++    const float dt_s = (float)dt_us * 1e-6f;
++
++    if (ekf->flow_quality < ekf->cfg.flow_min_quality) {
++        return;
++    }
++    if (ekf->rf_raw_cm < ekf->cfg.flow_min_alt_cm || ekf->rf_raw_cm > ekf->cfg.flow_max_alt_cm) {
++        return;
++    }
++    if (ekf->on_ground) {
++        /* Sensor is healthy on the ground, keep last_xy_meas_us fresh but don't fuse */
++        ekf->last_xy_meas_us = ts;
++        return;
++    }
++
++    /* 1. Convert raw counts to sensor-frame angular rate (rad/s) */
++    const float inv_scale_dt = 1.0f / (ekf->cfg.flow_scale * dt_s);
++    const float raw_sx = (float)motion_x * inv_scale_dt;
++    const float raw_sy = (float)motion_y * inv_scale_dt;
++
++    /* 2. Rotate raw flow from sensor frame -> body frame (Left+, Fwd+) */
++    const float flip = ekf->cfg.flow_flip_x ? -1.0f : 1.0f;
++    const float body_fx = flip * (raw_sx * ekf->cos_rot - raw_sy * ekf->sin_rot);
++    const float body_fy = raw_sx * ekf->sin_rot + raw_sy * ekf->cos_rot;
++
++    /* 3. Compute exact window-averaged body gyro rates (rad/s) over the SAME dt interval */
++    float omega_x_rad = 0.0f;
++    float omega_y_rad = 0.0f;
++    if (g_int_dt > 0.002f) {
++        omega_x_rad =  g_int_r / g_int_dt;  /* +roll rate (right wing down) */
++        omega_y_rad = -g_int_p / g_int_dt;  /* -pitch rate (optical flow Y increases when nose pitches up) */
++    }
++
++    const float max_gyro_rad = DEG2RAD(ekf->cfg.flow_max_gyro_dps);
++    if (fabsf(omega_x_rad) > max_gyro_rad || fabsf(omega_y_rad) > max_gyro_rad) {
++        ekf->flow_reject_cnt++;
++        return;
++    }
++
++    /* 4. Exact gyro de-rotation (ZERO 600 ms stale ring buffer!) */
++    const float derot_x = body_fx - omega_x_rad; /* Left-positive translational flow rad/s */
++    const float derot_y = body_fy - omega_y_rad; /* Fwd-positive translational flow rad/s */
++
++    if (fabsf(derot_x) > 8.0f || fabsf(derot_y) > 8.0f) {
++        ekf->flow_reject_cnt++;
++        return;
++    }
++
++    /* 5. Scale by actual optical height from lens to floor (NOT ground-subtracted AGL!) */
++    const float z_opt_cm = ekf->rf_raw_cm;
++    const float cos_r = cosf(DEG2RAD(roll_deg));
++    const float cos_p = cosf(DEG2RAD(pitch_deg));
++    const float v_left_cms = derot_x * z_opt_cm * cos_r;
++    const float v_fwd_cms  = derot_y * z_opt_cm * cos_p;
++
++    /* 6. Rotate Body (Fwd, Left) -> Earth ENU (East, North) with CW yaw from North */
++    const float yaw_rad = DEG2RAD(yaw_deg);
++    const float cy = cosf(yaw_rad);
++    const float sy = sinf(yaw_rad);
++    float vel_e_meas = v_fwd_cms * sy - v_left_cms * cy;
++    float vel_n_meas = v_fwd_cms * cy + v_left_cms * sy;
++
++    /* 6b. Exact midpoint-to-now acceleration shift for integrating optical flow packets */
++    if (acc_dt > 0.015f && fabsf(acc_dt - dt_s) < 0.035f) {
++        vel_e_meas += clampf(acc_mom_e / acc_dt, -40.0f, 40.0f);
++        vel_n_meas += clampf(acc_mom_n / acc_dt, -40.0f, 40.0f);
++    }
++
++    ekf->last_flow_ve_cms = vel_e_meas;
++    ekf->last_flow_vn_cms = vel_n_meas;
++
++    /* 7. Adaptive measurement variance R: scales with quality and altitude^2 */
++    const float q_span = (float)(100U - ekf->cfg.flow_min_quality);
++    const float q_norm = clampf((float)(ekf->flow_quality - ekf->cfg.flow_min_quality) / (q_span > 1.0f ? q_span : 1.0f), 0.15f, 1.0f);
++    const float h_ratio = clampf(z_opt_cm / 50.0f, 0.5f, 4.0f);
++    const float r_flow = (ekf->cfg.r_flow_base / q_norm) * (0.5f + 0.5f * h_ratio * h_ratio);
++
++    /* 8. Event-driven 3-state EKF velocity update (runs ONCE per packet!) */
++    const float gate = (ekf->consec_flow_reject >= 4U) ? 0.0f : ekf->cfg.innov_gate_sigma2;
++    const float r_use = (ekf->consec_flow_reject >= 4U) ? (r_flow * 4.0f) : r_flow;
++
++    const bool ok_e = kf3_update_scalar(&ekf->kf_e, 1, vel_e_meas, r_use, gate, true);
++    const bool ok_n = kf3_update_scalar(&ekf->kf_n, 1, vel_n_meas, r_use, gate, true);
++
++    if (ok_e && ok_n) {
++        ekf->consec_flow_reject = 0U;
++        ekf->last_xy_meas_us = ts;
++    } else {
++        ekf->flow_reject_cnt++;
++        if (ekf->consec_flow_reject < 255U) ekf->consec_flow_reject++;
++    }
++}
++
++float mf_ekf_pos_e(const mf_ekf_t *ekf)  { return ekf->kf_e.x[0]; }
++float mf_ekf_pos_n(const mf_ekf_t *ekf)  { return ekf->kf_n.x[0]; }
++float mf_ekf_agl_cm(const mf_ekf_t *ekf) { return ekf->kf_u.x[0]; }
++float mf_ekf_vel_e(const mf_ekf_t *ekf)  { return ekf->kf_e.x[1]; }
++float mf_ekf_vel_n(const mf_ekf_t *ekf)  { return ekf->kf_n.x[1]; }
++float mf_ekf_vel_u(const mf_ekf_t *ekf)  { return ekf->kf_u.x[1]; }
+diff --git a/src/main/flight/melfield/melfield_ekf.h b/src/main/flight/melfield/melfield_ekf.h
+new file mode 100644
+index 0000000..1a52fb7
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_ekf.h
+@@ -0,0 +1,138 @@
++/**
++ * @file melfield_ekf.h
++ * @brief Event-driven gyro-integrated optical flow & 3-state [pos, vel, acc_bias] EKF.
++ *
++ * Solves all three estimation root causes proved in the 2026-12-11 & 2026-12-14 logs:
++ *  1. Integrates body gyro over the exact optical-flow packet window [t_prev, t_now]
++ *     (eliminating Betaflight's 610 ms stale gyroSampleDelay=7 bug on 10 Hz Matek 3901-L0X).
++ *  2. Event-driven measurement updates: each flow/rangefinder packet updates the EKF
++ *     EXACTLY ONCE (eliminating Betaflight's 100 Hz stale-sample hammering & 1 Hz LPF lag).
++ *  3. 3-state [p, v, b_a] Kalman filter per ENU axis with Joseph-form covariance update
++ *     and Mahalanobis innovation gating: learns static tilt/acc bias online while keeping
++ *     velocity estimation lag < 15 ms!
++ */
++#ifndef MELFIELD_EKF_H
++#define MELFIELD_EKF_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct {
++    /* Optical flow parameters */
++    float flow_scale;          /* Counts per rad (440.0 for Matek 3901-L0X, 200.0 for MTF-01) */
++    float flow_rot_deg;        /* Mounting rotation deg CW */
++    bool  flow_flip_x;         /* Flip X axis if mounted inverted */
++    uint8_t flow_min_quality;  /* Minimum quality [0..100], default 25 */
++    float flow_max_gyro_dps;   /* Reject flow above this body rotation rate, default 180 */
++    float flow_min_alt_cm;     /* Min optical height above floor (cm), default 8 */
++    float flow_max_alt_cm;     /* Max valid rangefinder distance (cm), 120 (3901) / 800 (MTF01) */
++
++    /* EKF noise tuning */
++    float q_acc_xy;            /* (cm/s^2)^2 horizontal accel process noise, default 3000 */
++    float q_bias_xy;           /* (cm/s^2)^2/s horizontal bias random walk, default 25 */
++    float r_flow_base;         /* (cm/s)^2 base flow velocity measurement variance, default 55 */
++    float q_acc_z;             /* (cm/s^2)^2 vertical accel process noise, default 4000 */
++    float q_bias_z;            /* (cm/s^2)^2/s vertical bias random walk, default 30 */
++    float r_rf_alt;            /* cm^2 rangefinder altitude variance, default 4.0 */
++    float max_bias_cmss;       /* Clamp learned accel bias (cm/s^2), default 150 (~8.7 deg) */
++    float innov_gate_sigma2;   /* Mahalanobis gate chi^2 threshold (4^2 = 16.0) */
++} mf_ekf_config_t;
++
++typedef struct {
++    float x[3];                /* [pos_cm, vel_cms, acc_bias_cmss] */
++    float P[3][3];             /* Symmetric 3x3 error covariance */
++    float q_acc;
++    float q_bias;
++    float max_bias;
++} mf_kf3_t;
++
++typedef struct {
++    mf_ekf_config_t cfg;
++
++    /* 3-state filters for East, North, Up */
++    mf_kf3_t kf_e;
++    mf_kf3_t kf_n;
++    mf_kf3_t kf_u;
++
++    /* Exact gyro & accel-moment integrators over current optical-flow packet window */
++    float    gyro_int_roll_rad;
++    float    gyro_int_pitch_rad;
++    float    gyro_int_dt_s;
++    float    flow_acc_mom_e;   /* int_0^dt tau * a_E(tau) dtau for exact zero-lag midpoint shift */
++    float    flow_acc_mom_n;
++    float    flow_acc_dt_s;
++    uint32_t last_flow_ts_us;
++    uint32_t last_good_flow_ts_us;
++    uint32_t flow_dt_us;
++    uint8_t  flow_quality;
++    uint16_t flow_reject_cnt;
++    uint8_t  consec_flow_reject;
++
++    /* Rangefinder state */
++    float    rf_raw_cm;        /* Latest tilt-compensated distance to floor (cm) */
++    float    rf_ground_cm;     /* Calibrated floor distance while resting on legs (cm) */
++    bool     rf_ground_locked;
++    uint32_t last_rf_ts_us;
++    float    rf_median_buf[5];
++    uint8_t  rf_median_idx;
++    uint8_t  rf_median_cnt;
++
++    /* Cached body->flow rotation trig */
++    float    cos_rot;
++    float    sin_rot;
++
++    /* Latest health & output flags */
++    bool     on_ground;
++    bool     valid_xy;
++    bool     valid_z;
++    bool     flow_healthy;
++    bool     rf_healthy;
++    uint32_t last_xy_meas_us;
++    uint32_t last_z_meas_us;
++
++    /* Diagnostics (latest event-driven optical flow ENU velocity) */
++    float    last_flow_ve_cms;
++    float    last_flow_vn_cms;
++    float    trust_xy;
++} mf_ekf_t;
++
++void mf_ekf_default_config(mf_ekf_config_t *cfg, bool is_mtf01);
++void mf_ekf_init(mf_ekf_t *ekf, const mf_ekf_config_t *cfg);
++void mf_ekf_reset_xy(mf_ekf_t *ekf);
++void mf_ekf_reset_all(mf_ekf_t *ekf);
++
++/* Call at high rate (100-500 Hz) to accumulate body gyro between optical flow packets.
++ * roll_dps: +right wing down; pitch_dps: +nose down. */
++void mf_ekf_accumulate_gyro(mf_ekf_t *ekf, float roll_dps, float pitch_dps, float dt_s);
++
++/* Call at 100 Hz to propagate [pos, vel, acc_bias] using earth-frame ENU linear accel (cm/s^2). */
++void mf_ekf_predict(mf_ekf_t *ekf, uint32_t now_us, float dt_s,
++                    float acc_e_cmss, float acc_n_cmss, float acc_u_cmss,
++                    bool on_ground);
++
++/* Call ONLY when a new rangefinder packet arrives (distance_mm < 0 means out-of-range). */
++void mf_ekf_on_rangefinder(mf_ekf_t *ekf, uint32_t now_us, int32_t distance_mm,
++                           float roll_deg, float pitch_deg, bool capture_ground_zero);
++
++/* Call ONLY when a new optical flow packet arrives (motion_x=Left+, motion_y=Fwd+, quality 0..255). */
++void mf_ekf_on_opticalflow(mf_ekf_t *ekf, uint32_t now_us,
++                           int32_t motion_x, int32_t motion_y, uint8_t quality_255,
++                           float roll_deg, float pitch_deg, float yaw_deg);
++
++/* Convenience getters */
++float mf_ekf_pos_e(const mf_ekf_t *ekf);
++float mf_ekf_pos_n(const mf_ekf_t *ekf);
++float mf_ekf_agl_cm(const mf_ekf_t *ekf);
++float mf_ekf_vel_e(const mf_ekf_t *ekf);
++float mf_ekf_vel_n(const mf_ekf_t *ekf);
++float mf_ekf_vel_u(const mf_ekf_t *ekf);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* MELFIELD_EKF_H */
+diff --git a/src/main/flight/melfield/melfield_protocol.h b/src/main/flight/melfield/melfield_protocol.h
+new file mode 100644
+index 0000000..2b7b5a5
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_protocol.h
+@@ -0,0 +1,109 @@
++/**
++ * @file melfield_protocol.h
++ * @brief Shared MSP binary protocol contract between DAKEFPVF722 FC and ESP companion.
++ *
++ * All multi-byte integers are little-endian (native on STM32F722 & ESP8266/ESP32).
++ * Compatible with Betaflight 2026.6.2 MSP v1 (unused IDs 197, 198, 199; avoids 208=MSP_RESET_CONF).
++ */
++#ifndef MELFIELD_PROTOCOL_H
++#define MELFIELD_PROTOCOL_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Existing MSP command (backward-compatible 10-byte prefix, extended to 18 bytes) */
++#define MSP_MELFIELD_POSITION    199U
++/* New MSP command: FC -> companion full estimator/sensor health diagnostics (16 bytes) */
++#define MSP_MELFIELD_DIAG        198U
++/* New MSP command: companion -> FC direct 3D setpoint & mission mode (12 bytes, no stick fighting!) */
++#define MSP_MELFIELD_SET_TARGET  197U
++
++/* Bitmask for melfield_pos_msg_t.flags */
++#define MF_FLAG_VALID_XY         (1U << 0)
++#define MF_FLAG_ARMED            (1U << 1)
++#define MF_FLAG_POS_HOLD_ACTIVE  (1U << 2)
++#define MF_FLAG_VALID_Z          (1U << 3)
++#define MF_FLAG_ON_GROUND        (1U << 4)
++#define MF_FLAG_SETTLED          (1U << 5) /* Laser-ready: pos err < 5cm, vel < 8cm/s, tilt < 6deg */
++#define MF_FLAG_FLOW_HEALTHY     (1U << 6)
++#define MF_FLAG_RF_HEALTHY       (1U << 7)
++
++/* FC autopilot internal flight phase (reported in mf_msp_position_t.ap_phase) */
++typedef enum {
++    MF_PHASE_IDLE = 0,
++    MF_PHASE_SPOOL,
++    MF_PHASE_LIFTOFF,
++    MF_PHASE_CLIMB,
++    MF_PHASE_HOVER,
++    MF_PHASE_MOVE,
++    MF_PHASE_LAND,
++    MF_PHASE_TOUCHDOWN,
++    MF_PHASE_EMERG_LAND,
++} mf_phase_e;
++
++/* Target mode commands sent in melfield_target_msg_t.cmd_mode */
++typedef enum {
++    MF_CMD_NONE        = 0,  /* No companion target override; normal Betaflight/RC control */
++    MF_CMD_IDLE        = 1,  /* On ground, ACRO, motors idle */
++    MF_CMD_TAKEOFF     = 2,  /* Spool -> Liftoff -> Climb to target_alt_cm, lock XY */
++    MF_CMD_HOVER_HOLD  = 3,  /* Hold target_n_cm, target_e_cm, target_alt_cm */
++    MF_CMD_MOVE_TO     = 4,  /* Smooth S-curve move to target_n_cm, target_e_cm, target_alt_cm */
++    MF_CMD_LAND        = 5,  /* Precision XY-held descent + automatic touchdown disarm */
++    MF_CMD_EMERG_LAND  = 6,  /* Level-attitude emergency descent (no flow required) */
++} mf_cmd_mode_e;
++
++/* MSP_MELFIELD_POSITION (199) response: 18 bytes (first 10 bytes 100% compatible with legacy ESP!) */
++typedef struct __attribute__((packed)) {
++    int16_t  pos_n_cm;       /* Estimated North position from takeoff origin (cm) */
++    int16_t  pos_e_cm;       /* Estimated East position from takeoff origin (cm) */
++    int16_t  vel_n_cms;      /* Estimated North velocity (cm/s) */
++    int16_t  vel_e_cms;      /* Estimated East velocity (cm/s) */
++    uint8_t  flags;          /* MF_FLAG_* bitmask */
++    uint8_t  trust_xy_pct;   /* 0..100 */
++    /* Extended bytes [10..17] */
++    int16_t  agl_cm;         /* Rangefinder-fused height above ground (cm) */
++    int16_t  vel_u_cms;      /* Vertical velocity (cm/s) */
++    uint8_t  ap_phase;       /* Current FC autopilot phase (mf_phase_e) */
++    uint8_t  flow_quality;   /* Optical flow quality 0..100 */
++    uint16_t hover_thr_pwm;  /* Online-adapted hover throttle PWM (1050..1800) */
++} mf_msp_position_t;
++
++/* MSP_MELFIELD_SET_TARGET (209) request: 12 bytes */
++typedef struct __attribute__((packed)) {
++    uint8_t  cmd_mode;       /* mf_cmd_mode_e */
++    uint8_t  seq;            /* Monotonic sequence counter for deduplication */
++    int16_t  target_n_cm;    /* Target North (cm, ENU from takeoff origin) */
++    int16_t  target_e_cm;    /* Target East (cm, ENU from takeoff origin) */
++    int16_t  target_alt_cm;  /* Target AGL altitude (cm) */
++    uint16_t max_vel_cms;    /* Max horizontal speed (cm/s, 0 = default 45 cm/s) */
++    int16_t  target_yaw_deg; /* Reserved / desired heading deg (-1 = hold current yaw) */
++} mf_msp_set_target_t;
++
++/* MSP_MELFIELD_DIAG (208) response: 16 bytes */
++typedef struct __attribute__((packed)) {
++    int16_t  acc_bias_n_cmss; /* Learned North accelerometer bias (cm/s^2) */
++    int16_t  acc_bias_e_cmss; /* Learned East accelerometer bias (cm/s^2) */
++    int16_t  acc_bias_u_cmss; /* Learned Up accelerometer bias (cm/s^2) */
++    int16_t  rf_raw_cm;       /* Raw rangefinder distance to floor (cm, -1 invalid) */
++    uint16_t flow_dt_ms;      /* Measured optical flow packet period (ms) */
++    uint16_t flow_reject_cnt; /* Innovation-gated outlier count */
++    int16_t  pos_err_cm;      /* Distance from current position to active target (cm) */
++    uint8_t  preflight_mask;  /* 0 = all OK, bitmask of preflight failure reasons */
++    uint8_t  reserved;
++} mf_msp_diag_t;
++
++/* Preflight failure bitmask */
++#define MF_PREFLIGHT_NO_RF        (1U << 0)
++#define MF_PREFLIGHT_NO_FLOW      (1U << 1)
++#define MF_PREFLIGHT_BAD_TILT     (1U << 2)
++#define MF_PREFLIGHT_BAD_HOVER    (1U << 3)
++#define MF_PREFLIGHT_RF_OUT_RANGE (1U << 4)
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* MELFIELD_PROTOCOL_H */
+diff --git a/src/main/flight/melfield/melfield_traj.c b/src/main/flight/melfield/melfield_traj.c
+new file mode 100644
+index 0000000..b5bf5b8
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_traj.c
+@@ -0,0 +1,184 @@
++/**
++ * @file melfield_traj.c
++ * @brief Smooth jerk-limited 3D point-to-point trajectory generator.
++ */
++#include "melfield_traj.h"
++
++#include <math.h>
++#include <string.h>
++
++static float clampf(float v, float lo, float hi) {
++    if (v < lo) return lo;
++    if (v > hi) return hi;
++    return v;
++}
++
++static void traj1d_init(mf_traj_1d_t *t, float pos) {
++    t->pos = pos;
++    t->vel = 0.0f;
++    t->acc = 0.0f;
++    t->target = pos;
++    t->v_max = 45.0f;
++    t->a_max = 120.0f;
++    t->j_max = 600.0f;
++}
++
++/* Smooth acceleration- and jerk-limited 1D step with zero-overshoot braking curve. */
++static void traj1d_step(mf_traj_1d_t *t, float dt) {
++    if (dt <= 0.0f) return;
++
++    const float err = t->target - t->pos;
++    const float abs_err = fabsf(err);
++    const float amax = (t->a_max > 1.0f) ? t->a_max : 1.0f;
++    const float jmax = (t->j_max > 1.0f) ? t->j_max : 100.0f;
++    const float vmax = (t->v_max > 1.0f) ? t->v_max : 1.0f;
++
++    /* Snap cleanly when essentially arrived */
++    if (abs_err < 0.05f && fabsf(t->vel) < 0.5f) {
++        t->pos = t->target;
++        t->vel = 0.0f;
++        t->acc = 0.0f;
++        return;
++    }
++
++    /* Exact braking speed envelope including jerk ramp-down time tau_j = a_max / j_max:
++     * d_stop(v) = v^2 / (2*a_eff) + 0.5 * v * tau_j  (using a_eff = 0.85 * a_max for clean margin) */
++    const float a_brake = 0.85f * amax;
++    const float tau_j = a_brake / jmax;
++    const float b = 0.5f * a_brake * tau_j;
++    const float v_brake = sqrtf(b * b + 2.0f * a_brake * abs_err) - b;
++    /* Linear terminal gain near target prevents chattering on the final centimeter */
++    const float v_lin = 3.0f * abs_err;
++    float v_des = fminf(vmax, fminf(v_brake, v_lin));
++    if (err < 0.0f) v_des = -v_des;
++
++    /* Desired acceleration to track v_des smoothly */
++    const float tau_v = fmaxf(0.12f, tau_j * 0.8f);
++    float a_des = clampf((v_des - t->vel) / tau_v, -amax, amax);
++
++    /* Apply jerk limit */
++    const float max_da = jmax * dt;
++    t->acc += clampf(a_des - t->acc, -max_da, max_da);
++    t->acc = clampf(t->acc, -amax, amax);
++
++    /* Integrate velocity & position (semi-implicit trapezoidal) */
++    const float v_prev = t->vel;
++    t->vel = clampf(t->vel + t->acc * dt, -vmax, vmax);
++    t->pos += 0.5f * (v_prev + t->vel) * dt;
++
++    /* Prevent crossing target on the final tick */
++    const float new_err = t->target - t->pos;
++    if ((err > 0.0f && new_err < 0.0f) || (err < 0.0f && new_err > 0.0f)) {
++        t->pos = t->target;
++        t->vel = 0.0f;
++        t->acc = 0.0f;
++    }
++}
++
++void mf_traj_init(mf_traj_3d_t *tr, float pos_e, float pos_n, float pos_z) {
++    memset(tr, 0, sizeof(*tr));
++    tr->start_e = tr->target_e = tr->ref_e = pos_e;
++    tr->start_n = tr->target_n = tr->ref_n = pos_n;
++    tr->dir_e = 1.0f;
++    tr->dir_n = 0.0f;
++    tr->total_dist = 0.0f;
++    traj1d_init(&tr->horiz_s, 0.0f);
++    traj1d_init(&tr->vert_z, pos_z);
++    tr->ref_z = pos_z;
++}
++
++void mf_traj_set_xy_target(mf_traj_3d_t *tr, float target_e, float target_n,
++                           float v_max_cms, float a_max_cmss, float j_max_cmsss) {
++    const float cur_e = tr->ref_e;
++    const float cur_n = tr->ref_n;
++    const float de = target_e - cur_e;
++    const float dn = target_n - cur_n;
++    const float dist = sqrtf(de * de + dn * dn);
++
++    tr->start_e = cur_e;
++    tr->start_n = cur_n;
++    tr->target_e = target_e;
++    tr->target_n = target_n;
++    tr->total_dist = dist;
++
++    if (dist > 0.1f) {
++        const float new_dir_e = de / dist;
++        const float new_dir_n = dn / dist;
++        /* Project existing horizontal velocity/acc onto new line for smooth retargeting */
++        const float proj_v = tr->vref_e * new_dir_e + tr->vref_n * new_dir_n;
++        const float proj_a = tr->aref_e * new_dir_e + tr->aref_n * new_dir_n;
++        tr->dir_e = new_dir_e;
++        tr->dir_n = new_dir_n;
++        tr->horiz_s.pos = 0.0f;
++        tr->horiz_s.vel = clampf(proj_v, -v_max_cms, v_max_cms);
++        tr->horiz_s.acc = clampf(proj_a, -a_max_cmss, a_max_cmss);
++        tr->horiz_s.target = dist;
++    } else {
++        tr->horiz_s.pos = 0.0f;
++        tr->horiz_s.vel = 0.0f;
++        tr->horiz_s.acc = 0.0f;
++        tr->horiz_s.target = 0.0f;
++    }
++    tr->horiz_s.v_max = v_max_cms;
++    tr->horiz_s.a_max = a_max_cmss;
++    tr->horiz_s.j_max = j_max_cmsss;
++}
++
++void mf_traj_set_z_target(mf_traj_3d_t *tr, float target_z,
++                          float v_max_cms, float a_max_cmss, float j_max_cmsss) {
++    tr->vert_z.target = target_z;
++    tr->vert_z.v_max = v_max_cms;
++    tr->vert_z.a_max = a_max_cmss;
++    tr->vert_z.j_max = j_max_cmsss;
++}
++
++void mf_traj_snap_xy(mf_traj_3d_t *tr, float pos_e, float pos_n) {
++    tr->start_e = tr->target_e = tr->ref_e = pos_e;
++    tr->start_n = tr->target_n = tr->ref_n = pos_n;
++    tr->total_dist = 0.0f;
++    tr->horiz_s.pos = 0.0f;
++    tr->horiz_s.vel = 0.0f;
++    tr->horiz_s.acc = 0.0f;
++    tr->horiz_s.target = 0.0f;
++    tr->vref_e = tr->vref_n = 0.0f;
++    tr->aref_e = tr->aref_n = 0.0f;
++}
++
++void mf_traj_snap_z(mf_traj_3d_t *tr, float pos_z) {
++    tr->vert_z.pos = tr->vert_z.target = tr->ref_z = pos_z;
++    tr->vert_z.vel = tr->vref_z = 0.0f;
++    tr->vert_z.acc = tr->aref_z = 0.0f;
++}
++
++void mf_traj_step(mf_traj_3d_t *tr, float dt_s) {
++    traj1d_step(&tr->horiz_s, dt_s);
++    traj1d_step(&tr->vert_z, dt_s);
++
++    if (tr->total_dist > 0.1f) {
++        tr->ref_e  = tr->start_e + tr->dir_e * tr->horiz_s.pos;
++        tr->ref_n  = tr->start_n + tr->dir_n * tr->horiz_s.pos;
++        tr->vref_e = tr->dir_e * tr->horiz_s.vel;
++        tr->vref_n = tr->dir_n * tr->horiz_s.vel;
++        tr->aref_e = tr->dir_e * tr->horiz_s.acc;
++        tr->aref_n = tr->dir_n * tr->horiz_s.acc;
++    } else {
++        tr->ref_e = tr->target_e;
++        tr->ref_n = tr->target_n;
++        tr->vref_e = tr->vref_n = 0.0f;
++        tr->aref_e = tr->aref_n = 0.0f;
++    }
++
++    tr->ref_z  = tr->vert_z.pos;
++    tr->vref_z = tr->vert_z.vel;
++    tr->aref_z = tr->vert_z.acc;
++}
++
++bool mf_traj_xy_done(const mf_traj_3d_t *tr, float tol_cm) {
++    const float de = tr->target_e - tr->ref_e;
++    const float dn = tr->target_n - tr->ref_n;
++    return (de * de + dn * dn) <= (tol_cm * tol_cm) && fabsf(tr->horiz_s.vel) < 1.0f;
++}
++
++bool mf_traj_z_done(const mf_traj_3d_t *tr, float tol_cm) {
++    return fabsf(tr->vert_z.target - tr->vert_z.pos) <= tol_cm && fabsf(tr->vert_z.vel) < 1.0f;
++}
+diff --git a/src/main/flight/melfield/melfield_traj.h b/src/main/flight/melfield/melfield_traj.h
+new file mode 100644
+index 0000000..dfc19c7
+--- /dev/null
++++ b/src/main/flight/melfield/melfield_traj.h
+@@ -0,0 +1,64 @@
++/**
++ * @file melfield_traj.h
++ * @brief Smooth acceleration- and jerk-limited 3D point-to-point trajectory generator.
++ *
++ * Generates C^2-continuous (p_ref, v_ref, a_ref) setpoints along straight 2D horizontal
++ * segments and independent vertical profiles, providing exact velocity & acceleration
++ * feedforward for crisp, dead-stop maneuvers with zero overshoot.
++ */
++#ifndef MELFIELD_TRAJ_H
++#define MELFIELD_TRAJ_H
++
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct {
++    float pos;      /* Current reference position (cm) */
++    float vel;      /* Current reference velocity (cm/s) */
++    float acc;      /* Current reference acceleration (cm/s^2) */
++    float target;   /* Goal position (cm) */
++    float v_max;    /* Speed limit (cm/s) */
++    float a_max;    /* Acceleration/deceleration limit (cm/s^2) */
++    float j_max;    /* Jerk limit (cm/s^3) */
++} mf_traj_1d_t;
++
++typedef struct {
++    /* 2D horizontal moves run along a synchronized scalar progress s in [0, total_dist]
++     * so diagonal moves trace a razor-straight line with synchronized braking. */
++    float start_e;
++    float start_n;
++    float target_e;
++    float target_n;
++    float dir_e;
++    float dir_n;
++    float total_dist;
++    mf_traj_1d_t horiz_s;
++
++    /* Independent vertical axis */
++    mf_traj_1d_t vert_z;
++
++    /* Current 3D reference outputs */
++    float ref_e, ref_n, ref_z;
++    float vref_e, vref_n, vref_z;
++    float aref_e, aref_n, aref_z;
++} mf_traj_3d_t;
++
++void mf_traj_init(mf_traj_3d_t *tr, float pos_e, float pos_n, float pos_z);
++void mf_traj_set_xy_target(mf_traj_3d_t *tr, float target_e, float target_n,
++                           float v_max_cms, float a_max_cmss, float j_max_cmsss);
++void mf_traj_set_z_target(mf_traj_3d_t *tr, float target_z,
++                          float v_max_cms, float a_max_cmss, float j_max_cmsss);
++void mf_traj_snap_xy(mf_traj_3d_t *tr, float pos_e, float pos_n);
++void mf_traj_snap_z(mf_traj_3d_t *tr, float pos_z);
++void mf_traj_step(mf_traj_3d_t *tr, float dt_s);
++bool mf_traj_xy_done(const mf_traj_3d_t *tr, float tol_cm);
++bool mf_traj_z_done(const mf_traj_3d_t *tr, float tol_cm);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* MELFIELD_TRAJ_H */
+diff --git a/src/main/flight/pid.c b/src/main/flight/pid.c
+index 7b430fd..9d38fd9 100644
+--- a/src/main/flight/pid.c
++++ b/src/main/flight/pid.c
+@@ -49,6 +49,9 @@
+ #include "flight/gps_rescue.h"
+ #include "flight/imu.h"
+ #include "flight/mixer.h"
++#ifndef USE_WING
++#include "flight/melfield/melfield_bf_bridge.h"
++#endif
+ 
+ #include "io/gps.h"
+ 
+@@ -591,7 +594,11 @@ STATIC_UNIT_TESTED FAST_CODE_NOINLINE float pidLevel(int axis, const pidProfile_
+     }
+ #endif
+ #if defined(USE_POSITION_HOLD) && !defined(USE_WING)
+-    if (FLIGHT_MODE(POS_HOLD_MODE)) {
++    if (melfieldBridgeIsActive() && !melfieldBridgeWantAngleMode()) {
++        // Anti-windup ground SPOOL: zero rate setpoint in ACRO even if ANGLE/POS_HOLD switch is high
++        return 0.0f;
++    }
++    if (FLIGHT_MODE(POS_HOLD_MODE) || (melfieldBridgeIsActive() && melfieldBridgeWantAngleMode())) {
+         angleFeedforward = 0.0f; // otherwise the lag of the PT3 carries recent stick inputs into the hold
+         if (isAutopilotInControl()) {
+             // sticks are not deflected
+@@ -622,7 +629,11 @@ STATIC_UNIT_TESTED FAST_CODE_NOINLINE float pidLevel(int axis, const pidProfile_
+     // this filter runs at ATTITUDE_CUTOFF_HZ, currently 50hz, so GPS roll may be a bit steppy
+     angleRate = pt3FilterApply(&pidRuntime.attitudeFilter[axis], angleRate);
+ 
+-    if (FLIGHT_MODE(ANGLE_MODE| GPS_RESCUE_MODE | POS_HOLD_MODE)) {
++    if (FLIGHT_MODE(ANGLE_MODE| GPS_RESCUE_MODE | POS_HOLD_MODE)
++#if defined(USE_POSITION_HOLD) && !defined(USE_WING)
++        || melfieldBridgeIsActive()
++#endif
++    ) {
+         currentPidSetpoint = angleRate;
+     } else {
+         // can only be HORIZON mode - crossfade Angle rate and Acro rate
+@@ -1096,6 +1107,12 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
+         levelModeStartTimeUs = 0;
+     }
+ 
++#if defined(USE_POSITION_HOLD) && !defined(USE_WING)
++    if (melfieldBridgeIsActive()) {
++        levelMode = melfieldBridgeWantAngleMode() ? LEVEL_MODE_RP : LEVEL_MODE_OFF;
++    }
++#endif
++
+     prevExternalAngleRequest = isExternalAngleModeRequest;
+ #else
+     UNUSED(pidProfile);
+diff --git a/src/main/flight/pos_hold_multirotor.c b/src/main/flight/pos_hold_multirotor.c
+index ad2faac..e414354 100644
+--- a/src/main/flight/pos_hold_multirotor.c
++++ b/src/main/flight/pos_hold_multirotor.c
+@@ -34,6 +34,7 @@
+ #include "flight/imu.h"
+ #include "flight/position.h"
+ #include "flight/position_estimator.h"
++#include "flight/melfield/melfield_bf_bridge.h"
+ #include "rx/rx.h"
+ 
+ #include "pg/pos_hold.h"
+@@ -86,6 +87,16 @@ static bool sensorsOk(void)
+ 
+ void updatePosHold(timeUs_t currentTimeUs) {
+     UNUSED(currentTimeUs);
++    if (melfieldBridgeIsActive()) {
++        if (melfieldBridgeWantAngleMode()) {
++            autopilotAngle[AI_ROLL]  = melfieldBridgeGetRollDeg();
++            autopilotAngle[AI_PITCH] = melfieldBridgeGetPitchDeg();
++        } else {
++            autopilotAngle[AI_ROLL]  = 0.0f;
++            autopilotAngle[AI_PITCH] = 0.0f;
++        }
++        return;
++    }
+     if (FLIGHT_MODE(POS_HOLD_MODE) || FLIGHT_MODE(GPS_RESCUE_MODE)) {
+         if (!posHold.isEnabled) {
+             resetPositionControl(POSHOLD_TASK_RATE_HZ);
+@@ -122,6 +133,9 @@ void updatePosHold(timeUs_t currentTimeUs) {
+ 
+ bool isAutopilotInControl(void)
+ {
++    if (melfieldBridgeIsActive()) {
++        return melfieldBridgeWantAngleMode();
++    }
+     return posHold.isEnabled && posHold.isControlOk && posHold.areSensorsOk;
+ }
+ 
+diff --git a/src/main/flight/position_estimator.c b/src/main/flight/position_estimator.c
+index 8dda2c1..69585a0 100644
+--- a/src/main/flight/position_estimator.c
++++ b/src/main/flight/position_estimator.c
+@@ -39,6 +39,9 @@
+ #include "flight/position_estimator.h"
+ #include "flight/position_filter.h"
+ #include "flight/position.h"
++#ifndef USE_WING
++#include "flight/melfield/melfield_bf_bridge.h"
++#endif
+ 
+ #include "sensors/acceleration.h"
+ #include "sensors/sensors.h"
+@@ -660,6 +663,14 @@ void positionEstimatorUpdate(void)
+     const float xyVar = (kalmanGetPositionVariance(&kfEast) + kalmanGetPositionVariance(&kfNorth)) * 0.5f;
+     estimate.trustXY = 1.0f / (1.0f + xyVar / 10000.0f);
+     estimate.trustZ = 1.0f / (1.0f + kalmanGetPositionVariance(&kfUp) / 10000.0f);
++
++#ifndef USE_WING
++    // Melfield 3-state [pos, vel, acc_bias] EKF + cascaded autopilot core @ 100 Hz
++    melfieldBridgeUpdate100Hz(nowUs, accelEast, accelNorth, accelUp);
++    if (melfieldBridgeHasValidEstimate()) {
++        melfieldBridgeFillEstimate(&estimate);
++    }
++#endif
+ }
+ 
+ const positionEstimate3d_t *positionEstimatorGetEstimate(void)
+-- 
+2.55.0.windows.3
+
