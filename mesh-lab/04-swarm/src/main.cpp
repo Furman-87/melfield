@@ -70,7 +70,7 @@ constexpr float kSpeedCmS = 100.0f;
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 enum : uint8_t { kHello = 1, kData = 2 };
-enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };   // kHb — «станция на связи»
+enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6, kFcCore = 7 };   // kHb — «станция на связи»
 enum : uint8_t { kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
                  kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12, kHop = 13, kEmergLand = 14,
                  kMove = 15 };                     // MOVE: x — вправо, y — вперёд, см (лазерный, по оптическому потоку)
@@ -546,6 +546,15 @@ void gatewayData(Data d) {
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
         printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ',');
         Serial.printf(" %u %u %d %d %d %u\n", d.motor_avg, d.hover_motor, d.baro_cm, d.baro_temp, d.acc_z, d.gas_level);
+    } else if (d.kind == kFcCore) {
+        // 2026-12-15: autopilot core state (Melfield v2): phase pos_n pos_e vel_n vel_e vel_u pos_err flags
+        // flow_q flow_dt flow_rej rf_raw preflight hover_thr bias_n bias_e bias_u
+        int16_t b[3];
+        memcpy(b, d.cpath, sizeof(b));
+        Serial.printf("FCX %02X %u %u %d %d %d %d %d %u %u %u %u %u %d %u %u %d %d %d\n", d.src, d.id, d.ap_phase,
+                      d.baro_cm, d.baro_temp, d.x, d.y, d.vario_cms, d.batt_mv, d.gas_level,
+                      static_cast<unsigned>(d.extra & 0xFF), static_cast<unsigned>(d.acc_z), d.motor_avg,
+                      d.alt_cm, static_cast<unsigned>(d.extra >> 8), d.hover_motor, b[0], b[1], b[2]);
     } else if (d.kind == kAck) {
         Serial.printf("ACK %02X %u %s %u %u ", d.src, d.id, d.op == kOk ? "OK" : "REJECTED", d.extra, d.hops);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');

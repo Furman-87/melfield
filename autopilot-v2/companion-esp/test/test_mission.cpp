@@ -136,12 +136,62 @@ static void test_failsafe_hb_loss_triggers_precision_land() {
     std::printf("  [PASS] test_failsafe_hb_loss_triggers_precision_land\n");
 }
 
+static void test_esp_reboot_midair_lands_not_disarms() {
+    // Fresh Coordinator = ESP just rebooted (brownout) while the FC is hovering at 50 cm.
+    Coordinator c;
+    FcSnapshot fc{};
+    fc.link_alive = true;
+    fc.armed = true;
+    fc.fc_phase = MF_PHASE_HOVER;
+    fc.agl_cm = 50;
+    fc.pos_n_cm = 7;
+    fc.pos_e_cm = -4;
+    assert(c.adoptAirborneFc(fc, 1000));
+    assert(c.phase == kLand);
+    mf_msp_set_target_t msg{};
+    assert(c.takePendingMsg(msg));
+    assert(msg.cmd_mode == MF_CMD_LAND);
+    assert(msg.target_n_cm == 7 && msg.target_e_cm == -4);
+    while (c.takePendingMsg(msg)) {}
+
+    // No heartbeat from the station yet: must still keep the drone armed and in auto modes.
+    auto rc = c.tick(fc, false, 1020);
+    assert(rc.aux1 == 1800 && rc.aux3 == 1800 && rc.aux4 == 1800 && rc.throttle == 1500);
+
+    // FC ignored the first LAND (seq collision after reboot) -> re-sent with a NEW seq.
+    const uint8_t first_seq = msg.seq;
+    rc = c.tick(fc, false, 1200);
+    assert(c.takePendingMsg(msg));
+    assert(msg.cmd_mode == MF_CMD_LAND && msg.seq != first_seq);
+    while (c.takePendingMsg(msg)) {}
+
+    // FC now landing -> no more re-sends; touchdown -> clean disarm.
+    fc.fc_phase = MF_PHASE_LAND;
+    c.tick(fc, false, 1400);
+    assert(!c.takePendingMsg(msg));
+    fc.fc_phase = MF_PHASE_TOUCHDOWN;
+    rc = c.tick(fc, false, 3000);
+    assert(c.phase == kOff && rc.aux1 == 1000);
+
+    // Rebooted on the ground (disarmed, or armed but IDLE) -> no takeover.
+    Coordinator g;
+    FcSnapshot gfc{};
+    gfc.link_alive = true;
+    assert(!g.adoptAirborneFc(gfc, 1000));
+    gfc.armed = true;
+    gfc.fc_phase = MF_PHASE_IDLE;
+    assert(!g.adoptAirborneFc(gfc, 1000));
+    assert(g.phase == kOff);
+    std::printf("  [PASS] test_esp_reboot_midair_lands_not_disarms\n");
+}
+
 int main() {
     std::printf("Running Companion Mission & Laser Interlock C++17 Tests...\n");
     test_preflight_blocks_bad_sensors();
     test_spool_acro_zero_stick_fighting();
     test_laser_interlocks();
     test_failsafe_hb_loss_triggers_precision_land();
+    test_esp_reboot_midair_lands_not_disarms();
     std::printf("ALL COMPANION MISSION TESTS PASSED!\n");
     return 0;
 }

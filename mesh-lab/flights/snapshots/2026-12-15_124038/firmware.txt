@@ -1,0 +1,28 @@
+git HEAD: 02ed893 2026-12-15 09:54:33 +0200 feat(autopilot-v2): add Melfield Autopilot v2, Flight #1 tuning, FC rubber grommets & README
+uncommitted:
+M autopilot-v2/companion-esp/src/autopilot_mission.h
+ M autopilot-v2/companion-esp/src/main.cpp
+ M autopilot-v2/companion-esp/test/test_mission.cpp
+ M autopilot-v2/core/src/melfield_ctrl.c
+ M mesh-lab/04-swarm/src/main.cpp
+ M mesh-lab/tools/__pycache__/station.cpython-315.pyc
+ M mesh-lab/tools/station.py
+?? autopilot-v2/companion-esp/node02-backup-2026-12-15-andrey.bin
+?? autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_matek3901_07debug.hex
+?? autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_matek3901_failsafe06.hex
+?? autopilot-v2/fc-betaflight/patches/06-failsafe-land-and-emerg-impact-guard.patch
+?? autopilot-v2/fc-betaflight/patches/07-melfield-blackbox-debug-modes.patch
+?? mesh-lab/flights/laser-blackbox-2026-12-15-andrey/
+?? mesh-lab/flights/snapshots/
+?? mesh-lab/laser-fc/betaflight-2026.6.2-diff-all-2026-12-15-ap-v2-07debug.txt
+?? mesh-lab/laser-fc/betaflight-2026.6.2-diff-all-2026-12-15-ap-v2-before-failsafe.txt
+?? mesh-lab/laser-fc/betaflight-2026.6.2-diff-all-2026-12-15-ap-v2-failsafe06.txt
+?? mesh-lab/tools/flight_snapshot.py
+
+firmware SHA256 (files on this Mac):
+  5fc1fa5d24e8ab6165cdce3df258fb09b99c4a5eded0031f24443a66aa071dcc  autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_matek3901.hex  (Tue Dec 15 11:52:52 2026)
+  0d7d044432572749526635af7508237b75b587126ec32ae230baf4d89bf023b1  autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_matek3901_07debug.hex  (Tue Dec 15 12:31:06 2026)
+  6b2e3562e22bf7037cf31335bcfdaea39edea6d0820d33b9c53eb6662477e95a  autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_matek3901_failsafe06.hex  (Tue Dec 15 12:14:07 2026)
+  73a43b5646b24e349b29d76ecc7fda51afad2ce9858a14573513ea2a86c032e6  autopilot-v2/fc-betaflight/build/betaflight_2026.6.2_DAKEFPVF722_melfield_ap_v2_mtf01.hex  (Tue Dec 15 11:52:52 2026)
+  3ec3fa4e1f4f954ac31fabd798248c815fa4dc534f3fa9845b5852a9962bbb0c  autopilot-v2/companion-esp/.pio/build/nodemcu_laser/firmware.bin  (Tue Dec 15 12:32:28 2026)
+  85017d919883e687204c543781480ba583e3d0bee972d7ba1c41a0554dd2b82c  mesh-lab/04-swarm/.pio/build/wrover/firmware.bin  (Tue Dec 15 12:32:52 2026)

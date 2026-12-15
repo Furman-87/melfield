@@ -54,8 +54,19 @@ FLIGHT_TAIL_S = 5.0                   # после дизарма пишем е�
 FLIGHT_COLS = ["t", "node", "seq", "hops", "phase", "armed", "override", "alt_cm", "rel_cm", "vario_cms",
                "roll", "pitch", "yaw", "motors", "hover_motor", "vbat", "rssi", "disable",
                "baro_raw_cm", "baro_temp_c", "acc_z_g", "gas_level", "gas_cut", "laser_on", "odo_fwd_cm", "odo_right_cm"]
+# 2026-12-15: состояние ядра автопилота на полётнике (Melfield v2, строка шлюза FCX), последнее перед строкой FC
+CORE_PHASES = ["IDLE", "SPOOL", "LIFTOFF", "CLIMB", "HOVER", "MOVE", "LAND", "TOUCHDOWN", "EMERG_LAND"]
+CORE_COLS = ["core_age_s", "core_phase", "pos_n_cm", "pos_e_cm", "vel_n_cms", "vel_e_cms", "vel_u_cms", "pos_err_cm",
+             "pos_flags", "flow_q", "flow_dt_ms", "flow_rej", "rf_raw_cm", "preflight", "hover_thr",
+             "bias_n", "bias_e", "bias_u"]
+FLIGHT_COLS += CORE_COLS
 
 start = time.time()
+
+def core_row(core, now):
+    if not core:
+        return [""] * len(CORE_COLS)
+    return [f"{now - core['t']:.2f}"] + [core[c] for c in CORE_COLS[1:]]
 LOG = collections.deque(maxlen=300)   # последние события — для веб-интерфейса
 
 
@@ -123,7 +134,8 @@ class FlightLog:
                               int(fc["override"]), fc["alt"], rel, fc["vario"], fc["roll"], fc["pitch"], fc["yaw"],
                               fc["motors"], fc["hover_motor"], fc["vbat"], fc["rssi"], "|".join(fc["disable"]),
                               fc["baro_raw"], fc["baro_temp"], fc["acc_z"], fc["gas_level"], int(fc["gas_cut"]),
-                              int(fc["laser_on"]), fc.get("odo_f", ""), fc.get("odo_r", "")])
+                              int(fc["laser_on"]), fc.get("odo_f", ""), fc.get("odo_r", "")]
+                             + core_row(fc.get("core"), now))
         if fc["phase"] == "GROUND" and not fc["armed"]:
             self.base = None
         if now > self.until:
@@ -169,6 +181,7 @@ class Station:
         self.port = port
         self.drones = {}
         self.flight = FlightLog()
+        self.core = {}   # node -> последнее состояние ядра автопилота (строка FCX)
         self.next_cmd = 1
         self.pending = {}              # cmd_id -> dict(node, line, tries, sent, first)
         self.next_estop = 1
@@ -239,6 +252,7 @@ class Station:
                           gas_level=int(parts[22]))
             else:
                 fc.update(baro_raw="", baro_temp="", acc_z="", gas_level="")
+            fc["core"] = self.core.get(node)
             old = d.fc
             self.flight.feed(now, node, seq, hops, fc)
             if old and old["armed"] != fc["armed"]:
@@ -270,6 +284,11 @@ class Station:
             d.scout, d.fc, d.last, d.state, d.hops, d.x, d.y, d.batt = True, fc, now, state, hops, 0, 0, mv
             d.path, d.nbrs = ids(parts[15]), ids(parts[16])
             self.packet("telem", node, out=[], back=d.path)
+        elif parts[0] == "FCX" and len(parts) == 20:
+            v = [int(x) for x in parts[3:]]
+            ph = v[0]
+            self.core[parts[1]] = dict(zip(CORE_COLS[1:], [CORE_PHASES[ph] if ph < len(CORE_PHASES) else ph] + v[1:7]
+                                           + [f"0x{v[7]:02X}"] + v[8:12] + [f"0x{v[12]:02X}"] + v[13:]), t=now)
         elif parts[0] == "NBR" and len(parts) == 2:
             self.gw_nbrs = ids(parts[1])
         elif parts[0] == "TEL" and len(parts) == 11:

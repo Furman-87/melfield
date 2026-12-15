@@ -1,0 +1,43 @@
+diff --git a/src/main/build/debug.c b/src/main/build/debug.c
+index e724bb9..19fa62d 100644
+--- a/src/main/build/debug.c
++++ b/src/main/build/debug.c
+@@ -130,4 +130,5 @@ const char * const debugModeNames[DEBUG_COUNT] = {
+     [DEBUG_AUTOPILOT_STOP] = "AUTOPILOT_STOP",
+     [DEBUG_MELFIELD_CTRL] = "MELFIELD_CTRL",
+     [DEBUG_MELFIELD_EKF] = "MELFIELD_EKF",
++    [DEBUG_MELFIELD_ALL] = "MELFIELD_ALL",
+ };
+diff --git a/src/main/build/debug.h b/src/main/build/debug.h
+index fd01be0..8394d14 100644
+--- a/src/main/build/debug.h
++++ b/src/main/build/debug.h
+@@ -133,6 +133,7 @@ typedef enum {
+     DEBUG_AUTOPILOT_STOP,
+     DEBUG_MELFIELD_CTRL,
+     DEBUG_MELFIELD_EKF,
++    DEBUG_MELFIELD_ALL,
+     DEBUG_COUNT
+ } debugType_e;
+ 
+diff --git a/src/main/flight/melfield/melfield_bf_bridge.c b/src/main/flight/melfield/melfield_bf_bridge.c
+index 380ff0a..2390d3c 100644
+--- a/src/main/flight/melfield/melfield_bf_bridge.c
++++ b/src/main/flight/melfield/melfield_bf_bridge.c
+@@ -190,6 +190,16 @@ void melfieldBridgeUpdate100Hz(timeUs_t currentTimeUs,
+         DEBUG_SET(DEBUG_MELFIELD_EKF, 5, MF_DBG(s_mf_ap.traj.ref_e, 10.0f));
+         DEBUG_SET(DEBUG_MELFIELD_EKF, 6, MF_DBG(s_mf_ap.traj.ref_n, 10.0f));
+         DEBUG_SET(DEBUG_MELFIELD_EKF, 7, MF_DBG(s_mf_ap.traj.ref_z, 10.0f));
++        /* MELFIELD_ALL: estimate vs raw sensor vs command in one log.
++         * [0..1] pos E/N cm*10, [2..3] EKF vel E/N cm/s*10, [4..5] raw flow vel E/N cm/s*10, [6..7] roll/pitch cmd deg*100 */
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 0, MF_DBG(mf_ekf_pos_e(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 1, MF_DBG(mf_ekf_pos_n(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 2, MF_DBG(mf_ekf_vel_e(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 3, MF_DBG(mf_ekf_vel_n(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 4, MF_DBG(e->last_flow_ve_cms, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 5, MF_DBG(e->last_flow_vn_cms, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 6, MF_DBG(s_mf_out.roll_cmd_deg, 100.0f));
++        DEBUG_SET(DEBUG_MELFIELD_ALL, 7, MF_DBG(s_mf_out.pitch_cmd_deg, 100.0f));
+ #undef MF_DBG
+     }
+ 
