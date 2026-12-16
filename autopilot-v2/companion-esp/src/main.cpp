@@ -54,7 +54,7 @@ constexpr int16_t kGwX = -60, kGwY = 220;
 const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 enum : uint8_t { kHello = 1, kData = 2 };
-enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6 };
+enum : uint8_t { kTelem = 1, kCmd = 2, kAck = 3, kEstop = 4, kFcTel = 5, kHb = 6, kFcCore = 7 };
 enum : uint8_t {
     kGoto = 1, kFire = 2, kResume = 3, kTakeoff = 4, kHoverCmd = 5, kLandCmd = 6, kNudge = 7,
     kArm = 8, kDisarm = 9, kLaserOn = 10, kLaserOff = 11, kSetHover = 12, kHop = 13, kEmergLand = 14,
@@ -419,6 +419,31 @@ void sendFcTelem(uint32_t now) {
         if (symmetric(n, now) && t.nbr_n < kMaxNbr) t.nbr[t.nbr_n++] = n.id;
     forward(t);
 }
+
+#if SCOUT
+// 2026-12-15: second telemetry packet with the FC autopilot core state (MSP 199 + 198) for the station log.
+void sendFcCore(uint32_t now) {
+    (void)now;
+    Data t = makeData(kFcCore, gw);
+    t.id = telem_seq;
+    t.ap_phase = fc::tm.fc_phase;
+    t.baro_cm = fc::tm.pos_n;
+    t.baro_temp = fc::tm.pos_e;
+    t.x = fc::tm.vel_n;
+    t.y = fc::tm.vel_e;
+    t.vario_cms = fc::tm.vel_u_cms;
+    t.batt_mv = static_cast<uint16_t>(fc::tm.pos_err_cm < 0 ? 0 : fc::tm.pos_err_cm);
+    t.gas_level = fc::tm.pos_flags;
+    t.extra = static_cast<uint16_t>(fc::tm.flow_quality | (fc::tm.preflight_mask << 8));
+    t.acc_z = static_cast<int16_t>(fc::tm.flow_dt_ms);
+    t.motor_avg = fc::tm.flow_reject_cnt;
+    t.alt_cm = fc::tm.rf_raw_cm;
+    t.hover_motor = fc::tm.hover_thr_pwm;
+    const int16_t b[3] = {fc::tm.acc_bias_n, fc::tm.acc_bias_e, fc::tm.acc_bias_u};
+    memcpy(t.cpath, b, sizeof(b));
+    forward(t);
+}
+#endif
 #endif
 
 void printIds(const uint8_t* ids, uint8_t n, char sep) {
@@ -438,6 +463,15 @@ void gatewayData(Data d) {
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
         printIds(d.nbr, d.nbr_n > kMaxNbr ? kMaxNbr : d.nbr_n, ',');
         Serial.printf(" %u %u %d %d %d %u\n", d.motor_avg, d.hover_motor, d.baro_cm, d.baro_temp, d.acc_z, d.gas_level);
+    } else if (d.kind == kFcCore) {
+        // 2026-12-15: autopilot core state (Melfield v2): phase pos_n pos_e vel_n vel_e vel_u pos_err flags
+        // flow_q flow_dt flow_rej rf_raw preflight hover_thr bias_n bias_e bias_u
+        int16_t b[3];
+        memcpy(b, d.cpath, sizeof(b));
+        Serial.printf("FCX %02X %u %u %d %d %d %d %d %u %u %u %u %u %d %u %u %d %d %d\n", d.src, d.id, d.ap_phase,
+                      d.baro_cm, d.baro_temp, d.x, d.y, d.vario_cms, d.batt_mv, d.gas_level,
+                      static_cast<unsigned>(d.extra & 0xFF), static_cast<unsigned>(d.acc_z), d.motor_avg,
+                      d.alt_cm, static_cast<unsigned>(d.extra >> 8), d.hover_motor, b[0], b[1], b[2]);
     } else if (d.kind == kAck) {
         Serial.printf("ACK %02X %u %s %u %u ", d.src, d.id, d.op == kOk ? "OK" : "REJECTED", d.extra, d.hops);
         printIds(d.path, d.path_len, '>'); Serial.print(' ');
@@ -602,8 +636,15 @@ void loop() {
     esp_task_wdt_reset();
 #endif
     fc::poll(now);
+    // 2026-12-15: after boot send no sticks until we know the FC state (max 3 s): a rebooted ESP
+    // must not disarm a flying drone with AUX1=1000 - it takes over into a precision LAND instead.
+    static bool boot_synced = false;
+    if (!boot_synced && ((fc::alive(now) && fc::tm.has_v2_pos) || now > 3000U)) {
+        boot_synced = true;
+        mission.adoptAirborneFc(snapshotFc(millis()), millis());
+    }
     static uint32_t last_ap = 0;
-    if (now - last_ap >= 20) {
+    if (boot_synced && now - last_ap >= 20) {
         last_ap = now;
         const uint32_t t_now = millis();
         const auto snap = snapshotFc(t_now);
@@ -623,7 +664,7 @@ void loop() {
             fc::sendTarget(msg);
         }
     }
-    fc::sendRc(now);
+    if (boot_synced) fc::sendRc(now);
 #if LASER
     {
         const uint32_t t_now = millis();
@@ -632,9 +673,9 @@ void loop() {
     }
 #endif
     static uint8_t last_phase = 255;
-    if (mission.phase != last_phase && gw) { last_phase = mission.phase; sendFcTelem(now); }
+    if (mission.phase != last_phase && gw) { last_phase = mission.phase; sendFcTelem(now); sendFcCore(now); }
     const uint32_t telem_period = fc::tm.armed ? kFlightTelemMs : kTelemPeriodMs;
-    if (!is_gw && gw && now - last_telem >= telem_period) { last_telem = now; sendFcTelem(now); }
+    if (!is_gw && gw && now - last_telem >= telem_period) { last_telem = now; sendFcTelem(now); sendFcCore(now); }
 #endif
 
     if (is_gw && now - last_nbr >= kNbrReportMs) {

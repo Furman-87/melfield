@@ -101,6 +101,7 @@ public:
     bool have_hb = false;
     uint32_t phase_start_ms = 0;
     uint32_t last_takeoff_tx_ms = 0;
+    uint32_t last_land_tx_ms = 0;
     uint32_t link_lost_ms = 0;
     bool link_was_ok = true;
     uint16_t hover_pwm_track = 1405;
@@ -249,10 +250,26 @@ public:
         }
         phase = kLand;
         phase_start_ms = now;
+        last_land_tx_ms = now;
         queueFcCmd(MF_CMD_LAND, target_n_cm, target_e_cm, 0, 24);
         return true;
     }
 
+    // 2026-12-15: ESP rebooted (brownout / watchdog) while the FC is flying. A fresh ESP would send
+    // AUX1=1000 and Betaflight would disarm mid-air. Take over into a precision LAND instead.
+    bool adoptAirborneFc(const FcSnapshot& fc, uint32_t now) {
+        if (!fc.armed) return false;
+        if (fc.fc_phase == MF_PHASE_IDLE || fc.fc_phase == MF_PHASE_SPOOL ||
+            fc.fc_phase == MF_PHASE_TOUCHDOWN) return false;
+        want_arm = true;
+        target_n_cm = fc.pos_n_cm;
+        target_e_cm = fc.pos_e_cm;
+        phase = kLand;
+        phase_start_ms = now;
+        last_land_tx_ms = now;
+        queueFcCmd(MF_CMD_LAND, target_n_cm, target_e_cm, 0, 24);
+        return true;
+    }
     bool cmdEmergLand(uint32_t now) {
         hop_active = false;
         if (phase == kOff || phase == kGround) {
@@ -331,6 +348,14 @@ public:
             pending_repeats == 0 && ageMs(now, last_takeoff_tx_ms) >= 100U) {
             last_takeoff_tx_ms = now;
             queueFcCmd(MF_CMD_TAKEOFF, 0, 0, target_alt_cm, 45);
+        }
+        // LAND handshake: re-send LAND (new seq) every 100 ms until the FC is actually landing.
+        // Also needed after an ESP reboot: our seq restarts and may collide with the FC's last one.
+        if (phase == kLand && fc.armed && pending_repeats == 0 && ageMs(now, last_land_tx_ms) >= 100U &&
+            (fc.fc_phase == MF_PHASE_LIFTOFF || fc.fc_phase == MF_PHASE_CLIMB ||
+             fc.fc_phase == MF_PHASE_HOVER || fc.fc_phase == MF_PHASE_MOVE)) {
+            last_land_tx_ms = now;
+            queueFcCmd(MF_CMD_LAND, target_n_cm, target_e_cm, 0, 24);
         }
         if (phase == kTakeoff && fc.fc_phase == MF_PHASE_HOVER) {
             phase = kHover;

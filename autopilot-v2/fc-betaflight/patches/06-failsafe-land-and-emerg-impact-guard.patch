@@ -1,0 +1,56 @@
+diff --git a/src/main/flight/melfield/melfield_bf_bridge.c b/src/main/flight/melfield/melfield_bf_bridge.c
+index 4281cf7..153cd51 100644
+--- a/src/main/flight/melfield/melfield_bf_bridge.c
++++ b/src/main/flight/melfield/melfield_bf_bridge.c
+@@ -11,6 +11,7 @@
+ #include "fc/core.h"
+ #include "fc/rc.h"
+ #include "fc/runtime_config.h"
++#include "flight/failsafe.h"
+ #include "flight/imu.h"
+ #include "flight/pid.h"
+ #include "flight/position_estimator.h"
+@@ -136,6 +137,27 @@ void melfieldBridgeUpdate100Hz(timeUs_t currentTimeUs,
+     const float yawDeg   = (float)attitude.values.yaw * 0.1f;
+     const float accBodyZG = acc.accADC.z * acc.dev.acc_1G_rec;
+ 
++    /* 2026-12-15: companion (ESP) went silent -> Betaflight failsafe. The core overrides BF's own
++     * failsafe descent (throttle + angles), so without this it would keep hovering until
++     * failsafe_landing_time and then drop. Land precisely instead; still on the ground -> disarm. */
++    if (s_mf_companion_active && armed && failsafeIsActive()) {
++        switch (s_mf_ap.phase) {
++        case MF_PHASE_LIFTOFF:
++        case MF_PHASE_CLIMB:
++        case MF_PHASE_HOVER:
++        case MF_PHASE_MOVE:
++            mf_autopilot_cmd_land(&s_mf_ap);
++            break;
++        case MF_PHASE_IDLE:
++        case MF_PHASE_SPOOL:
++            s_mf_companion_active = false;
++            disarm(DISARM_REASON_FAILSAFE);
++            break;
++        default:
++            break; /* LAND / EMERG_LAND / TOUCHDOWN already descend on their own */
++        }
++    }
++
+     mf_autopilot_step(&s_mf_ap, (uint32_t)currentTimeUs, dtS, armed,
+                       rollDeg, pitchDeg, yawDeg,
+                       accEastCmss, accNorthCmss, accUpCmss,
+diff --git a/src/main/flight/melfield/melfield_ctrl.c b/src/main/flight/melfield/melfield_ctrl.c
+index 7aa49ee..5e6d38e 100644
+--- a/src/main/flight/melfield/melfield_ctrl.c
++++ b/src/main/flight/melfield/melfield_ctrl.c
+@@ -616,7 +616,10 @@ void mf_autopilot_step(mf_autopilot_t *ap, uint32_t now_us, float dt_s,
+             const float u_ramp = ap->hover_u_adapt * 0.88f - 0.025f * ap->phase_time_s;
+             out->throttle_u = clampf(u_ramp, 0.14f, 0.70f);
+         }
+-        const bool impact = (ap->phase_time_s > 0.40f && acc_body_z_g > ap->cfg.touch_acc_z_g);
++        /* 2026-12-15: a g-spike high above the floor is not a touchdown - only trust it near the
++         * ground (or when the rangefinder is blind and we cannot tell). */
++        const bool impact = (ap->phase_time_s > 0.40f && acc_body_z_g > ap->cfg.touch_acc_z_g &&
++                             (!ap->ekf.rf_healthy || agl_cm <= 10.0f));
+         const bool rf_touch = (ap->ekf.rf_healthy && agl_cm <= 4.0f && fabsf(vz_hat) < 10.0f);
+         if (rf_touch) ap->touchdown_hold_s += dt_s; else ap->touchdown_hold_s = 0.0f;
+         if (impact || ap->touchdown_hold_s >= 0.12f || ap->phase_time_s > 6.0f) {

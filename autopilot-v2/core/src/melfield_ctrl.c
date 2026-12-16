@@ -616,7 +616,10 @@ void mf_autopilot_step(mf_autopilot_t *ap, uint32_t now_us, float dt_s,
             const float u_ramp = ap->hover_u_adapt * 0.88f - 0.025f * ap->phase_time_s;
             out->throttle_u = clampf(u_ramp, 0.14f, 0.70f);
         }
-        const bool impact = (ap->phase_time_s > 0.40f && acc_body_z_g > ap->cfg.touch_acc_z_g);
+        /* 2026-12-15: a g-spike high above the floor is not a touchdown - only trust it near the
+         * ground (or when the rangefinder is blind and we cannot tell). */
+        const bool impact = (ap->phase_time_s > 0.40f && acc_body_z_g > ap->cfg.touch_acc_z_g &&
+                             (!ap->ekf.rf_healthy || agl_cm <= 10.0f));
         const bool rf_touch = (ap->ekf.rf_healthy && agl_cm <= 4.0f && fabsf(vz_hat) < 10.0f);
         if (rf_touch) ap->touchdown_hold_s += dt_s; else ap->touchdown_hold_s = 0.0f;
         if (impact || ap->touchdown_hold_s >= 0.12f || ap->phase_time_s > 6.0f) {

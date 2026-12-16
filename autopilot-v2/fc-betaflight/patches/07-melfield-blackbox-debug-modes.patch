@@ -1,0 +1,72 @@
+diff --git a/src/main/build/debug.c b/src/main/build/debug.c
+index f923309..e724bb9 100644
+--- a/src/main/build/debug.c
++++ b/src/main/build/debug.c
+@@ -128,4 +128,6 @@ const char * const debugModeNames[DEBUG_COUNT] = {
+     [DEBUG_MAVLINK_TELEMETRY] = "MAVLINK_TELEMETRY",
+     [DEBUG_AUTOPILOT_PID] = "AUTOPILOT_PID",
+     [DEBUG_AUTOPILOT_STOP] = "AUTOPILOT_STOP",
++    [DEBUG_MELFIELD_CTRL] = "MELFIELD_CTRL",
++    [DEBUG_MELFIELD_EKF] = "MELFIELD_EKF",
+ };
+diff --git a/src/main/build/debug.h b/src/main/build/debug.h
+index dd6985f..fd01be0 100644
+--- a/src/main/build/debug.h
++++ b/src/main/build/debug.h
+@@ -131,6 +131,8 @@ typedef enum {
+     DEBUG_AUTOPILOT_PID,
+     DEBUG_POSITION_NAV,
+     DEBUG_AUTOPILOT_STOP,
++    DEBUG_MELFIELD_CTRL,
++    DEBUG_MELFIELD_EKF,
+     DEBUG_COUNT
+ } debugType_e;
+ 
+diff --git a/src/main/flight/melfield/melfield_bf_bridge.c b/src/main/flight/melfield/melfield_bf_bridge.c
+index 153cd51..380ff0a 100644
+--- a/src/main/flight/melfield/melfield_bf_bridge.c
++++ b/src/main/flight/melfield/melfield_bf_bridge.c
+@@ -6,6 +6,8 @@
+ 
+ #include "platform.h"
+ 
++#include "build/debug.h"
++
+ #include "common/maths.h"
+ #include "drivers/time.h"
+ #include "fc/core.h"
+@@ -163,6 +165,34 @@ void melfieldBridgeUpdate100Hz(timeUs_t currentTimeUs,
+                       accEastCmss, accNorthCmss, accUpCmss,
+                       accBodyZG, &s_mf_out);
+ 
++    /* 2026-12-15: blackbox logging of the core (100 Hz). debug_mode = MELFIELD_CTRL | MELFIELD_EKF */
++    {
++        const mf_ekf_t *e = &s_mf_ap.ekf;
++#define MF_DBG(v, k) ((int16_t)constrainf((v) * (k), -32000.0f, 32000.0f))
++        /* [0] phase*1000 + companion*100 + valid_xy*10 + valid_z, [1..2] pos E/N cm*10,
++         * [3..4] vel E/N cm/s*10, [5..6] roll/pitch cmd deg*100, [7] throttle_u*1000 */
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 0, (int16_t)(s_mf_ap.phase * 1000 + (s_mf_companion_active ? 100 : 0) +
++                                                    (e->valid_xy ? 10 : 0) + (e->valid_z ? 1 : 0)));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 1, MF_DBG(mf_ekf_pos_e(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 2, MF_DBG(mf_ekf_pos_n(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 3, MF_DBG(mf_ekf_vel_e(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 4, MF_DBG(mf_ekf_vel_n(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 5, MF_DBG(s_mf_out.roll_cmd_deg, 100.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 6, MF_DBG(s_mf_out.pitch_cmd_deg, 100.0f));
++        DEBUG_SET(DEBUG_MELFIELD_CTRL, 7, MF_DBG(s_mf_out.throttle_u, 1000.0f));
++        /* [0..1] last derotated flow velocity E/N cm/s*10, [2] flow quality*100 + consecutive rejects,
++         * [3] rangefinder raw cm*10, [4] EKF AGL cm*10, [5..7] trajectory ref E/N/Z cm*10 */
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 0, MF_DBG(e->last_flow_ve_cms, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 1, MF_DBG(e->last_flow_vn_cms, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 2, (int16_t)(e->flow_quality * 100 + (e->consec_flow_reject > 99 ? 99 : e->consec_flow_reject)));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 3, MF_DBG(e->rf_raw_cm, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 4, MF_DBG(mf_ekf_agl_cm(e), 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 5, MF_DBG(s_mf_ap.traj.ref_e, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 6, MF_DBG(s_mf_ap.traj.ref_n, 10.0f));
++        DEBUG_SET(DEBUG_MELFIELD_EKF, 7, MF_DBG(s_mf_ap.traj.ref_z, 10.0f));
++#undef MF_DBG
++    }
++
+     /* Apply anti-windup I-term reset during ground IDLE/SPOOL and liftoff handoff */
+     if (s_mf_companion_active && armed) {
+         if (s_mf_out.reset_inner_i) {
