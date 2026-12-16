@@ -48,6 +48,16 @@
 
 ---
 
+## Стек ArduPilot (`EKF3 + OptFlow + Guided`) на Matek H743-SLIM V4 / DAKEFPV H743
+
+В папке [`autopilot-v2/ardupilot-h743/`](autopilot-v2/ardupilot-h743/WIRING_AND_SETUP_RU.md) подготовлен полный комплект перехода на промышленный **ArduCopter 4.5+ / 4.6+** с сохранением веб-станции `station_web.py`, радиосети `ESP-NOW`, `ESTOP` и лазера:
+- Готовый пресет параметров для **Matek H743-SLIM V4** (`MatekH743`): [`matek_h743_slim_v4_10in_optflow.param`](autopilot-v2/ardupilot-h743/params/matek_h743_slim_v4_10in_optflow.param) (`SERIAL6 = TX4/RX4` Matek 3901-L0X MSP, `SERIAL2 = TX1/RX1` ESP MAVLink2, `EKF3` без GPS и компаса, Harmonic Notch 115 Гц, DShot300, MicroSD-логирование).
+- Готовый пресет параметров для **DAKEFPV H743** (`DAKEFPVH743`): [`dakefpv_h743_10in_optflow.param`](autopilot-v2/ardupilot-h743/params/dakefpv_h743_10in_optflow.param).
+- Прошивка компаньона **MAVLink v2** (`autopilot-v2/companion-esp/src/fc_mavlink.h`, сборки `nodemcu_ardupilot` и `esp32_ardupilot` проверены через PlatformIO): сама отправляет `SET_GPS_GLOBAL_ORIGIN`, управляет `GUIDED` (`TAKEOFF`, локальные сдвиги `SET_POSITION_TARGET_LOCAL_NED`, `LAND`), и мгновенно рубит моторы по `ESTOP` (`force-disarm 21196`).
+- Пошаговая схема пайки, проверки порядка моторов ArduCopter Quad X и первого взлёта: [`WIRING_AND_SETUP_RU.md`](autopilot-v2/ardupilot-h743/WIRING_AND_SETUP_RU.md).
+
+---
+
 ## Структура репозитория
 
 - `autopilot-v2/` — полный комплект **Melfield Autopilot v2** (C11-ядро, патчи и `.hex` Betaflight 2026.6.2, CLI-пресеты, прошивка компаньона, 6-DOF симулятор, документация).

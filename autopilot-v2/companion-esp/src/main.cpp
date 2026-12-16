@@ -25,7 +25,11 @@
 #endif
 
 #if SCOUT
+#if defined(MELFIELD_FC_ARDUPILOT)
+#include "fc_mavlink.h"
+#else
 #include "fc_msp.h"
+#endif
 #include "autopilot_mission.h"
 #endif
 #if LASER
